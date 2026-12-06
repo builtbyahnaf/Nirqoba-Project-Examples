@@ -1,0 +1,10 @@
+[package]
+name = "neon_pinball"
+version = "0.1.0"
+
+[bin]
+name = "neon_pinball"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "C:/Program Files/Nirqoba/lib/win32" }

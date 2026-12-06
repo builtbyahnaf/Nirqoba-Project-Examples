@@ -1,0 +1,146 @@
+module sfx;
+
+import file;
+import fs;
+import list;
+import math;
+import audio;
+
+const int SAMPLE_RATE = 22050;
+
+void function push_u16_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+}
+
+void function push_u32_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 16) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 24) & 255) as uint8);
+}
+
+void function push_tag(borrow mut ptr list.List<uint8> buf, int a, int b, int c, int d) {
+    list.list_push<uint8>(buf, a as uint8);
+    list.list_push<uint8>(buf, b as uint8);
+    list.list_push<uint8>(buf, c as uint8);
+    list.list_push<uint8>(buf, d as uint8);
+}
+
+void function write_wav_header(borrow mut ptr list.List<uint8> buf, int num_samples) {
+    let int data_bytes = num_samples * 2;
+    let int riff_size = 36 + data_bytes;
+    push_tag(buf, 82, 73, 70, 70); // RIFF
+    push_u32_le(buf, riff_size);
+    push_tag(buf, 87, 65, 86, 69); // WAVE
+    push_tag(buf, 102, 109, 116, 32); // fmt 
+    push_u32_le(buf, 16);             // PCM chunk size
+    push_u16_le(buf, 1);              // PCM format
+    push_u16_le(buf, 1);              // mono
+    push_u32_le(buf, SAMPLE_RATE);    // sample rate
+    push_u32_le(buf, SAMPLE_RATE * 2);// byte rate
+    push_u16_le(buf, 2);              // block align
+    push_u16_le(buf, 16);             // bits per sample
+    push_tag(buf, 100, 97, 116, 97);  // data
+    push_u32_le(buf, data_bytes);
+}
+
+void function push_sample(borrow mut ptr list.List<uint8> buf, double sample) {
+    var double s = math.clamp(sample, -1.0, 1.0);
+    var int pcm = (s * 28000.0) as int;
+    if (pcm < 0) {
+        pcm = pcm + 65536;
+    }
+    push_u16_le(buf, pcm);
+}
+
+void function synth_sweep(string path, double dur_sec, double f0, double f1, double fm_hz, double fm_depth, double gain) {
+    if (fs.exists(path)) {
+        return;
+    }
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    var double phase = 0.0;
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var int i = 0;
+    while (i < n) {
+        let double t = (i as double) * dt;
+        let double u = (i as double) / (n as double);
+        let double freq = f0 + (f1 - f0) * u;
+        let double env = (1.0 - u) * (1.0 - u);
+        phase = phase + math.TAU * freq * dt;
+        let double mod = math.sin(math.TAU * fm_hz * t) * fm_depth;
+        let double s = (math.sin(phase + mod) + 0.35 * math.sin(phase * 2.0)) * env * gain;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+void function synth_arpeggio(string path) {
+    if (fs.exists(path)) {
+        return;
+    }
+    let double dur_sec = 0.36;
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    var double phase = 0.0;
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        var double freq = 523.25;
+        if (u > 0.33 && u <= 0.66) {
+            freq = 659.25;
+        } else if (u > 0.66) {
+            freq = 783.99;
+        }
+        let double env = (1.0 - u * 0.85);
+        phase = phase + math.TAU * freq * dt;
+        let double s = (math.sin(phase) * 0.7 + math.sin(phase * 2.0) * 0.25) * env * 0.65;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+public void function init_assets() {
+    file.mkdir("assets");
+    synth_sweep("assets/bumper.wav", 0.13, 620.0, 210.0, 180.0, 1.4, 0.75);
+    synth_sweep("assets/flipper.wav", 0.055, 220.0, 95.0, 60.0, 0.4, 0.55);
+    synth_sweep("assets/slingshot.wav", 0.11, 880.0, 340.0, 320.0, 1.8, 0.70);
+    synth_sweep("assets/launch.wav", 0.22, 160.0, 680.0, 90.0, 0.8, 0.65);
+    synth_sweep("assets/target.wav", 0.14, 980.0, 1320.0, 240.0, 0.6, 0.65);
+    synth_sweep("assets/drain.wav", 0.32, 340.0, 90.0, 50.0, 0.9, 0.65);
+    synth_arpeggio("assets/bonus.wav");
+}
+
+public void function play_bumper() {
+    audio.play_sound("assets/bumper.wav");
+}
+
+public void function play_flipper() {
+    audio.play_sound("assets/flipper.wav");
+}
+
+public void function play_slingshot() {
+    audio.play_sound("assets/slingshot.wav");
+}
+
+public void function play_launch() {
+    audio.play_sound("assets/launch.wav");
+}
+
+public void function play_target() {
+    audio.play_sound("assets/target.wav");
+}
+
+public void function play_bonus() {
+    audio.play_sound("assets/bonus.wav");
+}
+
+public void function play_drain() {
+    audio.play_sound("assets/drain.wav");
+}

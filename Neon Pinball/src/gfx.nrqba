@@ -1,0 +1,453 @@
+module gfx;
+
+import canvas;
+import graphics;
+import math;
+import font;
+
+public const int SCREEN_W = 780;
+public const int SCREEN_H = 760;
+public const int HUD_X = 520;
+public const int HUD_W = 260;
+
+public uint32 function rgb(int r, int g, int b) {
+    return graphics.PixelBuffer.pack_rgb(r as uint32, g as uint32, b as uint32);
+}
+
+public uint32 function argb(int a, int r, int g, int b) {
+    return graphics.PixelBuffer.pack_argb(a as uint32, r as uint32, g as uint32, b as uint32);
+}
+
+public void function blend_pixel(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    uint32 color
+) {
+    if (x < 0 || y < 0 || x >= SCREEN_W || y >= SCREEN_H) {
+        return;
+    }
+    let uint32 dst = (*buf).get_pixel(x as int32, y as int32);
+    (*buf).set_pixel(x as int32, y as int32, graphics.blend_argb_pixel(color, dst));
+}
+
+public void function add_pixel(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int ar,
+    int ag,
+    int ab
+) {
+    if (x < 0 || y < 0 || x >= SCREEN_W || y >= SCREEN_H) {
+        return;
+    }
+    let uint32 dst = (*buf).get_pixel(x as int32, y as int32);
+    var int r = (((dst >> (16 as uint32)) & (255 as uint32)) as int) + ar;
+    var int g = (((dst >> (8 as uint32)) & (255 as uint32)) as int) + ag;
+    var int b = ((dst & (255 as uint32)) as int) + ab;
+    if (r > 255) { r = 255; }
+    if (g > 255) { g = 255; }
+    if (b > 255) { b = 255; }
+    (*buf).set_pixel(x as int32, y as int32, rgb(r, g, b));
+}
+
+public void function draw_rect_outline(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int w,
+    int h,
+    int thickness,
+    uint32 color
+) {
+    (*buf).fill_rect(x as int32, y as int32, w as int32, thickness as int32, color);
+    (*buf).fill_rect(x as int32, (y + h - thickness) as int32, w as int32, thickness as int32, color);
+    (*buf).fill_rect(x as int32, y as int32, thickness as int32, h as int32, color);
+    (*buf).fill_rect((x + w - thickness) as int32, y as int32, thickness as int32, h as int32, color);
+}
+
+public void function draw_panel(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int w,
+    int h,
+    uint32 bg_col,
+    uint32 border_col,
+    uint32 accent_col
+) {
+    (*buf).fill_rect(x as int32, y as int32, w as int32, h as int32, bg_col);
+    draw_rect_outline(buf, x, y, w, h, 1, border_col);
+    (*buf).fill_rect((x + 1) as int32, (y + 1) as int32, (w - 2) as int32, 2 as int32, accent_col);
+}
+
+// Tapered capsule renderer with metallic core + glowing outer rim (used for flippers and rails).
+public void function draw_capsule(
+    borrow mut ptr canvas.Canvas buf,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double r1,
+    double r2,
+    uint32 rim_col,
+    uint32 core_col
+) {
+    let double dx = x2 - x1;
+    let double dy = y2 - y1;
+    let double len_sq = dx * dx + dy * dy;
+    let double max_r = math.max(r1, r2) + 2.0;
+
+    var int min_x = (math.min(x1, x2) - max_r) as int;
+    var int max_x = (math.max(x1, x2) + max_r) as int;
+    var int min_y = (math.min(y1, y2) - max_r) as int;
+    var int max_y = (math.max(y1, y2) + max_r) as int;
+
+    if (min_x < 0) { min_x = 0; }
+    if (min_y < 0) { min_y = 0; }
+    if (max_x >= SCREEN_W) { max_x = SCREEN_W - 1; }
+    if (max_y >= SCREEN_H) { max_y = SCREEN_H - 1; }
+
+    var int py = min_y;
+    while (py <= max_y) {
+        let double fy = py as double;
+        var int px = min_x;
+        while (px <= max_x) {
+            let double fx = px as double;
+            var double t = 0.0;
+            if (len_sq > 0.0001) {
+                t = ((fx - x1) * dx + (fy - y1) * dy) / len_sq;
+                t = math.clamp(t, 0.0, 1.0);
+            }
+            let double cx = x1 + dx * t;
+            let double cy = y1 + dy * t;
+            let double r = r1 + (r2 - r1) * t;
+            let double ddx = fx - cx;
+            let double ddy = fy - cy;
+            let double dist_sq = ddx * ddx + ddy * ddy;
+            if (dist_sq <= r * r) {
+                let double core_r = r - 2.3;
+                if (core_r > 0.0 && dist_sq <= core_r * core_r) {
+                    (*buf).set_pixel(px as int32, py as int32, core_col);
+                } else {
+                    (*buf).set_pixel(px as int32, py as int32, rim_col);
+                }
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+public void function draw_ring_alpha(
+    borrow mut ptr canvas.Canvas buf,
+    int cx,
+    int cy,
+    double inner_r,
+    double outer_r,
+    int alpha,
+    int r,
+    int g,
+    int b
+) {
+    if (alpha <= 0 || outer_r <= 0.0) {
+        return;
+    }
+    let int rad = (outer_r + 1.0) as int;
+    var int min_x = cx - rad;
+    var int max_x = cx + rad;
+    var int min_y = cy - rad;
+    var int max_y = cy + rad;
+    if (min_x < 0) { min_x = 0; }
+    if (min_y < 0) { min_y = 0; }
+    if (max_x >= SCREEN_W) { max_x = SCREEN_W - 1; }
+    if (max_y >= SCREEN_H) { max_y = SCREEN_H - 1; }
+
+    let double in2 = inner_r * inner_r;
+    let double out2 = outer_r * outer_r;
+    let uint32 col = argb(alpha, r, g, b);
+
+    var int py = min_y;
+    while (py <= max_y) {
+        let double dy = (py - cy) as double;
+        let double dy2 = dy * dy;
+        var int px = min_x;
+        while (px <= max_x) {
+            let double dx = (px - cx) as double;
+            let double d2 = dx * dx + dy2;
+            if (d2 >= in2 && d2 <= out2) {
+                blend_pixel(buf, px, py, col);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+public void function draw_filled_triangle(
+    borrow mut ptr canvas.Canvas buf,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double x3,
+    double y3,
+    uint32 color
+) {
+    var int min_x = math.min(x1, math.min(x2, x3)) as int;
+    var int max_x = (math.max(x1, math.max(x2, x3)) + 1.0) as int;
+    var int min_y = math.min(y1, math.min(y2, y3)) as int;
+    var int max_y = (math.max(y1, math.max(y2, y3)) + 1.0) as int;
+    if (min_x < 0) { min_x = 0; }
+    if (min_y < 0) { min_y = 0; }
+    if (max_x >= SCREEN_W) { max_x = SCREEN_W - 1; }
+    if (max_y >= SCREEN_H) { max_y = SCREEN_H - 1; }
+
+    let double area = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
+    if (math.abs(area) < 0.001) {
+        return;
+    }
+
+    var int py = min_y;
+    while (py <= max_y) {
+        let double fy = py as double;
+        var int px = min_x;
+        while (px <= max_x) {
+            let double fx = px as double;
+            let double w1 = (x2 - x1) * (fy - y1) - (y2 - y1) * (fx - x1);
+            let double w2 = (x3 - x2) * (fy - y2) - (y3 - y2) * (fx - x2);
+            let double w3 = (x1 - x3) * (fy - y3) - (y1 - y3) * (fx - x3);
+            if ((w1 >= 0.0 && w2 >= 0.0 && w3 >= 0.0) || (w1 <= 0.0 && w2 <= 0.0 && w3 <= 0.0)) {
+                (*buf).set_pixel(px as int32, py as int32, color);
+            }
+            px = px + 1;
+        }
+        py = py + 1;
+    }
+}
+
+// Pre-bakes a smooth radial alpha-blended neon glow sprite for fast `blit_alpha`.
+public canvas.Canvas function bake_glow_sprite(
+    int size,
+    int r,
+    int g,
+    int b,
+    int max_alpha
+) {
+    var canvas.Canvas sprite = canvas.Canvas.create(size as int32, size as int32);
+    let double half = (size as double) * 0.5;
+    var int y = 0;
+    while (y < size) {
+        let double dy = ((y as double) + 0.5 - half) / half;
+        var int x = 0;
+        while (x < size) {
+            let double dx = ((x as double) + 0.5 - half) / half;
+            let double d = math.sqrt(dx * dx + dy * dy);
+            if (d < 1.0) {
+                let double falloff = (1.0 - d) * (1.0 - d);
+                let int a = ((max_alpha as double) * falloff) as int;
+                if (a > 0) {
+                    sprite.set_pixel(x as int32, y as int32, argb(a, r, g, b));
+                }
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return sprite;
+}
+
+// Pre-bakes a shaded 3D chrome pinball sprite with specular highlight and anti-aliased edge.
+public canvas.Canvas function bake_ball_sprite(int radius) {
+    let int size = radius * 2 + 4;
+    var canvas.Canvas sprite = canvas.Canvas.create(size as int32, size as int32);
+    let double cx = (size as double) * 0.5;
+    let double cy = (size as double) * 0.5;
+    let double rad = radius as double;
+
+    var int y = 0;
+    while (y < size) {
+        let double dy = ((y as double) + 0.5 - cy) / rad;
+        var int x = 0;
+        while (x < size) {
+            let double dx = ((x as double) + 0.5 - cx) / rad;
+            let double d = math.sqrt(dx * dx + dy * dy);
+            if (d <= 1.05) {
+                var double alpha_f = 1.0;
+                if (d > 0.88) {
+                    alpha_f = math.clamp((1.05 - d) / 0.17, 0.0, 1.0);
+                }
+                let double nz = math.sqrt(math.max(0.0, 1.0 - d * d));
+                // Light from upper-left + cyan/magenta table rim bounce
+                let double ndotl = math.clamp((-dx * 0.55 - dy * 0.65 + nz * 0.72), 0.0, 1.0);
+                let double spec = math.pow(math.clamp((-dx * 0.42 - dy * 0.52 + nz * 0.88), 0.0, 1.0), 14.0);
+                let double rim = math.pow(1.0 - nz, 2.5);
+
+                var int cr = (45.0 + ndotl * 150.0 + spec * 185.0 + rim * 40.0) as int;
+                var int cg = (58.0 + ndotl * 168.0 + spec * 195.0 + rim * 120.0) as int;
+                var int cb = (82.0 + ndotl * 175.0 + spec * 205.0 + rim * 165.0) as int;
+                if (cr > 255) { cr = 255; }
+                if (cg > 255) { cg = 255; }
+                if (cb > 255) { cb = 255; }
+
+                let int a = (alpha_f * 255.0) as int;
+                sprite.set_pixel(x as int32, y as int32, argb(a, cr, cg, cb));
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return sprite;
+}
+
+// Pre-bakes the entire static arcade playfield & right-hand cabinet background once at startup.
+public canvas.Canvas function bake_table_background() {
+    var canvas.Canvas bg = canvas.Canvas.create(SCREEN_W as int32, SCREEN_H as int32);
+
+    // 1. Deep synthwave gradient across playfield + sleek obsidian cabinet HUD
+    var int y = 0;
+    while (y < SCREEN_H) {
+        let double t = (y as double) / (SCREEN_H as double);
+        let int pr = (8.0 + 18.0 * math.sin(t * math.PI)) as int;
+        let int pg = (10.0 + 10.0 * (1.0 - t)) as int;
+        let int pb = (26.0 + 28.0 * math.sin(t * math.PI * 0.85)) as int;
+        let uint32 pcol = rgb(pr, pg, pb);
+
+        let int hr = (10.0 + 6.0 * (1.0 - t)) as int;
+        let int hg = (12.0 + 8.0 * (1.0 - t)) as int;
+        let int hb = (22.0 + 12.0 * (1.0 - t)) as int;
+        let uint32 hcol = rgb(hr, hg, hb);
+
+        bg.fill_rect(0 as int32, y as int32, HUD_X as int32, 1 as int32, pcol);
+        bg.fill_rect(HUD_X as int32, y as int32, HUD_W as int32, 1 as int32, hcol);
+        y = y + 1;
+    }
+
+    // 2. Subtle neon playfield perspective grid inside [24..456] x [165..740]
+    let uint32 grid_col = argb(28, 70, 190, 255);
+    var int gx = 48;
+    while (gx < 456) {
+        var int gy = 170;
+        while (gy < 735) {
+            blend_pixel(&bg, gx, gy, grid_col);
+            gy = gy + 2;
+        }
+        gx = gx + 36;
+    }
+    var int hy = 180;
+    while (hy < 735) {
+        var int hx = 28;
+        while (hx < 454) {
+            blend_pixel(&bg, hx, hy, grid_col);
+            hx = hx + 2;
+        }
+        hy = hy + 36;
+    }
+
+    // 3. Subtle center playfield emblem (neon diamond/chevron decal)
+    let uint32 decal_col = argb(40, 255, 60, 180);
+    let uint32 decal_cyan = argb(45, 50, 230, 255);
+    draw_ring_alpha(&bg, 240, 445, 38.0, 42.0, 42, 0, 220, 255);
+    draw_ring_alpha(&bg, 240, 445, 24.0, 26.0, 36, 255, 60, 190);
+    draw_capsule(&bg, 240.0, 412.0, 266.0, 445.0, 2.0, 2.0, decal_col, decal_col);
+    draw_capsule(&bg, 266.0, 445.0, 240.0, 478.0, 2.0, 2.0, decal_col, decal_col);
+    draw_capsule(&bg, 240.0, 478.0, 214.0, 445.0, 2.0, 2.0, decal_col, decal_col);
+    draw_capsule(&bg, 214.0, 445.0, 240.0, 412.0, 2.0, 2.0, decal_col, decal_col);
+    font.draw_text_centered(&bg, 240, 505, 1, decal_cyan, "NEON TABLE");
+
+    // 4. Plunger lane subtle dark floor track
+    bg.fill_rect(458 as int32, 175 as int32, 36 as int32, 565 as int32, rgb(7, 8, 18));
+
+    // 5. Outer cabinet metal frame & neon trim
+    let uint32 rail_rim = rgb(0, 215, 255);
+    let uint32 rail_core = rgb(200, 245, 255);
+    let uint32 mag_rim = rgb(255, 55, 190);
+    let uint32 mag_core = rgb(255, 200, 240);
+
+    // Outer left & right straight walls
+    draw_capsule(&bg, 22.0, 175.0, 22.0, 742.0, 4.5, 4.5, rail_rim, rail_core);
+    draw_capsule(&bg, 498.0, 175.0, 498.0, 742.0, 4.5, 4.5, rail_rim, rail_core);
+    // Bottom drain borders (with open drain gap in the middle)
+    draw_capsule(&bg, 22.0, 742.0, 148.0, 742.0, 4.0, 4.0, mag_rim, mag_core);
+    draw_capsule(&bg, 332.0, 742.0, 498.0, 742.0, 4.0, 4.0, mag_rim, mag_core);
+
+    // Curved upper arch (16 smooth segments from angle PI to 0 around center (260, 175), rx=238, ry=151)
+    var int seg = 0;
+    while (seg < 16) {
+        let double a0 = math.PI - (seg as double) * (math.PI / 16.0);
+        let double a1 = math.PI - ((seg + 1) as double) * (math.PI / 16.0);
+        let double ax0 = 260.0 + math.cos(a0) * 238.0;
+        let double ay0 = 175.0 - math.sin(a0) * 151.0;
+        let double ax1 = 260.0 + math.cos(a1) * 238.0;
+        let double ay1 = 175.0 - math.sin(a1) * 151.0;
+        draw_capsule(&bg, ax0, ay0, ax1, ay1, 4.5, 4.5, rail_rim, rail_core);
+        seg = seg + 1;
+    }
+
+    // Plunger lane divider wall
+    draw_capsule(&bg, 456.0, 175.0, 456.0, 740.0, 4.0, 4.0, rail_rim, rail_core);
+
+    // Top rollover lane divider fins (4 vertical neon fins creating 3 lanes N-R-Q)
+    draw_capsule(&bg, 135.0, 102.0, 135.0, 154.0, 3.5, 3.5, mag_rim, mag_core);
+    draw_capsule(&bg, 205.0, 96.0, 205.0, 154.0, 3.5, 3.5, mag_rim, mag_core);
+    draw_capsule(&bg, 275.0, 96.0, 275.0, 154.0, 3.5, 3.5, mag_rim, mag_core);
+    draw_capsule(&bg, 345.0, 102.0, 345.0, 154.0, 3.5, 3.5, mag_rim, mag_core);
+
+    // Lower funnel guide rails leading cleanly to left & right flipper pivots
+    draw_capsule(&bg, 24.0, 520.0, 44.0, 595.0, 4.0, 4.0, rail_rim, rail_core);
+    draw_capsule(&bg, 44.0, 595.0, 152.0, 654.0, 4.0, 4.0, rail_rim, rail_core);
+    draw_capsule(&bg, 456.0, 520.0, 436.0, 595.0, 4.0, 4.0, rail_rim, rail_core);
+    draw_capsule(&bg, 436.0, 595.0, 328.0, 654.0, 4.0, 4.0, rail_rim, rail_core);
+
+    // Slingshot solid body triangles (dark purple core + glowing edges)
+    draw_filled_triangle(&bg, 74.0, 470.0, 74.0, 565.0, 132.0, 586.0, rgb(28, 16, 56));
+    draw_filled_triangle(&bg, 406.0, 470.0, 406.0, 565.0, 348.0, 586.0, rgb(28, 16, 56));
+    // Back edges of slingshots
+    draw_capsule(&bg, 74.0, 470.0, 74.0, 565.0, 3.0, 3.0, rail_rim, rail_core);
+    draw_capsule(&bg, 74.0, 565.0, 132.0, 586.0, 3.0, 3.0, rail_rim, rail_core);
+    draw_capsule(&bg, 406.0, 470.0, 406.0, 565.0, 3.0, 3.0, rail_rim, rail_core);
+    draw_capsule(&bg, 406.0, 565.0, 348.0, 586.0, 3.0, 3.0, rail_rim, rail_core);
+
+    // 6. Right-hand Arcade Backglass HUD static chrome & panel frames
+    bg.fill_rect(HUD_X as int32, 0 as int32, 3 as int32, SCREEN_H as int32, rgb(0, 200, 255));
+    bg.fill_rect((HUD_X + 3) as int32, 0 as int32, 2 as int32, SCREEN_H as int32, rgb(255, 45, 180));
+
+    // Title Banner Panel
+    draw_panel(&bg, HUD_X + 16, 18, 228, 74, rgb(14, 16, 34), rgb(60, 75, 125), rgb(255, 45, 180));
+    font.draw_text_shadow(&bg, HUD_X + 34, 30, 3, rgb(0, 240, 255), rgb(90, 20, 110), "NEON");
+    font.draw_text_shadow(&bg, HUD_X + 34, 62, 2, rgb(255, 70, 200), rgb(40, 15, 65), "PINBALL");
+
+    // Score Panel
+    draw_panel(&bg, HUD_X + 16, 106, 228, 86, rgb(12, 15, 30), rgb(45, 65, 115), rgb(0, 225, 255));
+    font.draw_text(&bg, HUD_X + 28, 118, 2, rgb(120, 190, 235), "SCORE");
+
+    // High Score Panel
+    draw_panel(&bg, HUD_X + 16, 206, 228, 72, rgb(12, 15, 30), rgb(65, 58, 95), rgb(255, 205, 55));
+    font.draw_text(&bg, HUD_X + 28, 218, 2, rgb(235, 195, 95), "BEST");
+
+    // Multiplier & Hyper Panel
+    draw_panel(&bg, HUD_X + 16, 292, 228, 116, rgb(12, 15, 30), rgb(55, 55, 105), rgb(255, 60, 190));
+    font.draw_text(&bg, HUD_X + 28, 304, 2, rgb(225, 145, 245), "MULT");
+    font.draw_text(&bg, HUD_X + 28, 360, 2, rgb(95, 245, 205), "HYPER");
+
+    // Balls Remaining Panel
+    draw_panel(&bg, HUD_X + 16, 422, 228, 76, rgb(12, 15, 30), rgb(45, 75, 115), rgb(0, 225, 255));
+    font.draw_text(&bg, HUD_X + 28, 434, 2, rgb(140, 205, 245), "BALLS");
+
+    // Telemetry Panel (showcasing Nirqoba native speed)
+    draw_panel(&bg, HUD_X + 16, 512, 228, 66, rgb(10, 14, 26), rgb(40, 80, 95), rgb(50, 255, 165));
+    font.draw_text(&bg, HUD_X + 28, 524, 1, rgb(90, 225, 175), "NIRQOBA NATIVE WIN32");
+
+    // Controls Panel
+    draw_panel(&bg, HUD_X + 16, 592, 228, 150, rgb(11, 13, 25), rgb(48, 56, 92), rgb(135, 115, 255));
+    font.draw_text(&bg, HUD_X + 28, 604, 2, rgb(175, 165, 255), "CONTROLS");
+    font.draw_text(&bg, HUD_X + 28, 632, 1, rgb(185, 200, 230), "LEFT FLIP  : A / LEFT / Z");
+    font.draw_text(&bg, HUD_X + 28, 650, 1, rgb(185, 200, 230), "RIGHT FLIP : D / RIGHT / M");
+    font.draw_text(&bg, HUD_X + 28, 668, 1, rgb(185, 200, 230), "LAUNCH     : HOLD SPACE");
+    font.draw_text(&bg, HUD_X + 28, 686, 1, rgb(185, 200, 230), "NUDGE      : W / UP");
+    font.draw_text(&bg, HUD_X + 28, 704, 1, rgb(185, 200, 230), "RESTART    : R / ENTER");
+    font.draw_text(&bg, HUD_X + 28, 722, 1, rgb(150, 160, 190), "QUIT       : ESC");
+
+    return bg;
+}

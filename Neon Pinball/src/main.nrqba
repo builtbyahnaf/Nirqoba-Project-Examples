@@ -1,0 +1,159 @@
+import fs;
+import list;
+import math;
+import types;
+import user32;
+import time;
+import audio;
+import canvas;
+import win32;
+import sfx;
+import gfx;
+import game;
+
+const int32 VK_Z = 0x5A;
+const int32 VK_M = 0x4D;
+const int32 VK_R = 0x52;
+
+int function parse_int_simple(string s) {
+    let int n = text.code_point_count(s);
+    var int val = 0;
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        if (ch >= 48 && ch <= 57) {
+            val = val * 10 + (ch - 48);
+        } else if (val > 0) {
+            break;
+        }
+        i = i + 1;
+    }
+    return val;
+}
+
+int function load_high_score() {
+    if (!file.exists("highscore.txt")) {
+        return 0;
+    }
+    let string raw = file.read_text("highscore.txt");
+    return parse_int_simple(raw);
+}
+
+void function save_high_score(int best) {
+    var list.List<uint8> buf = list.list_new<uint8>(16);
+    var int v = best;
+    if (v <= 0) {
+        list.list_push<uint8>(&buf, 48 as uint8);
+    } else {
+        var list.List<uint8> rev = list.list_new<uint8>(16);
+        while (v > 0) {
+            list.list_push<uint8>(&rev, (48 + (v % 10)) as uint8);
+            v = v / 10;
+        }
+        var int i = list.list_len<uint8>(&rev) - 1;
+        while (i >= 0) {
+            list.list_push<uint8>(&buf, list.list_get<uint8>(&rev, i));
+            i = i - 1;
+        }
+    }
+    fs.write_bytes("highscore.txt", &buf);
+}
+
+int function main() {
+    // Synthesize procedural arcade WAV sound effects if missing
+    sfx.init_assets();
+
+    let int saved_best = load_high_score();
+
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NeonPinballWindowClass",
+        "NEON PINBALL - Nirqoba Native Win32",
+        (gfx.SCREEN_W + 16) as int32,
+        (gfx.SCREEN_H + 39) as int32,
+        true
+    );
+    if (!window.is_valid()) {
+        return 1;
+    }
+
+    // Pre-bake static playfield background and alpha-blended sprites once at startup
+    var canvas.Canvas screen = canvas.Canvas.create(gfx.SCREEN_W as int32, gfx.SCREEN_H as int32);
+    var canvas.Canvas bg = gfx.bake_table_background();
+    var canvas.Canvas ball_sprite = gfx.bake_ball_sprite(11);
+    var canvas.Canvas glow_cyan = gfx.bake_glow_sprite(96, 0, 235, 255, 115);
+    var canvas.Canvas glow_magenta = gfx.bake_glow_sprite(96, 255, 55, 195, 115);
+    var canvas.Canvas glow_gold = gfx.bake_glow_sprite(96, 255, 210, 55, 115);
+
+    var game.PinballGame pinball = game.PinballGame.create(saved_best);
+    var time.Timer timer = time.Timer.create();
+
+    var int last_saved_best = saved_best;
+    var int fps = 60;
+    var int frame_accum = 0;
+    var double fps_timer = 0.0;
+    var bool start_prev = false;
+    var bool restart_prev = false;
+
+    while (window.poll_events()) {
+        var double dt = timer.tick_seconds();
+        if (dt > 0.033) {
+            dt = 0.033;
+        }
+        if (dt < 0.0001) {
+            dt = 0.0001;
+        }
+
+        // Update FPS counter every 0.25s
+        frame_accum = frame_accum + 1;
+        fps_timer = fps_timer + dt;
+        if (fps_timer >= 0.25) {
+            fps = ((frame_accum as double) / fps_timer) as int;
+            frame_accum = 0;
+            fps_timer = 0.0;
+        }
+
+        if (user32.is_key_down(user32.VK_ESCAPE)) {
+            window.request_close();
+        }
+
+        let bool left_down = user32.is_key_down(user32.VK_LEFT) ||
+                             user32.is_key_down(user32.VK_A) ||
+                             user32.is_key_down(VK_Z);
+        let bool right_down = user32.is_key_down(user32.VK_RIGHT) ||
+                              user32.is_key_down(user32.VK_D) ||
+                              user32.is_key_down(VK_M);
+        let bool launch_down = user32.is_key_down(user32.VK_SPACE) ||
+                               user32.is_key_down(user32.VK_DOWN);
+        let bool nudge_down = user32.is_key_down(user32.VK_W) ||
+                              user32.is_key_down(user32.VK_UP);
+        let bool start_down = user32.is_key_down(user32.VK_RETURN) ||
+                              user32.is_key_down(user32.VK_SPACE) ||
+                              user32.is_key_down(VK_R);
+        let bool restart_down = user32.is_key_down(VK_R);
+
+        let bool start_edge = start_down && !start_prev;
+        let bool restart_edge = restart_down && !restart_prev;
+        start_prev = start_down;
+        restart_prev = restart_down;
+
+        if (restart_edge && pinball.state == game.STATE_PLAYING) {
+            pinball.start_new_game();
+        }
+
+        pinball.update(dt, left_down, right_down, launch_down, nudge_down, start_edge);
+
+        if (pinball.high_score > last_saved_best) {
+            last_saved_best = pinball.high_score;
+            save_high_score(last_saved_best);
+        }
+
+        pinball.render(&screen, &bg, &ball_sprite, &glow_cyan, &glow_magenta, &glow_gold, fps);
+        screen.present_scaled(window.handle());
+    }
+
+    if (pinball.high_score > last_saved_best) {
+        save_high_score(pinball.high_score);
+    }
+    audio.stop_sound();
+    return 0;
+}

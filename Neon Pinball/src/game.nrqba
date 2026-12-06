@@ -1,0 +1,1232 @@
+module game;
+
+import canvas;
+import list;
+import math;
+import random;
+import gfx;
+import font;
+import sfx;
+
+public const int STATE_TITLE = 0;
+public const int STATE_PLAYING = 1;
+public const int STATE_GAMEOVER = 2;
+
+const double BALL_R = 11.0;
+const double GRAVITY = 760.0;
+const double MAX_SPEED = 1480.0;
+const double FLIPPER_LEN = 72.0;
+const double FLIPPER_R1 = 9.0;
+const double FLIPPER_R2 = 6.0;
+const double L_PIVOT_X = 152.0;
+const double L_PIVOT_Y = 654.0;
+const double R_PIVOT_X = 328.0;
+const double R_PIVOT_Y = 654.0;
+
+const double L_REST_ANG = 0.46;
+const double L_UP_ANG = -0.52;
+const double R_REST_ANG = 2.681592653589793; // PI - 0.46
+const double R_UP_ANG = 3.661592653589793;   // PI + 0.52
+
+const int MAX_PARTICLES = 96;
+const int MAX_RINGS = 12;
+const int MAX_TRAIL = 14;
+
+public struct WallSeg {
+    public double x1;
+    public double y1;
+    public double x2;
+    public double y2;
+    public double radius;
+    public double restitution;
+    public double kick;
+    public int kind; // 0 = normal, 1 = left slingshot, 2 = right slingshot
+}
+
+public struct Bumper {
+    public double x;
+    public double y;
+    public double r;
+    public double hit_timer;
+    public int color_id; // 0 = cyan, 1 = magenta, 2 = gold
+}
+
+public struct DropTarget {
+    public double x;
+    public double y;
+    public double half_h;
+    public bool lit;
+    public double flash;
+}
+
+public struct RolloverLane {
+    public double x;
+    public double y;
+    public bool lit;
+    public double cooldown;
+    public int ch;
+}
+
+public struct Particle {
+    public bool active;
+    public double x;
+    public double y;
+    public double vx;
+    public double vy;
+    public double life;
+    public double max_life;
+    public int r;
+    public int g;
+    public int b;
+}
+
+public struct Ring {
+    public bool active;
+    public double x;
+    public double y;
+    public double radius;
+    public double max_radius;
+    public double life;
+    public double max_life;
+    public int r;
+    public int g;
+    public int b;
+}
+
+public struct TrailPoint {
+    public double x;
+    public double y;
+    public bool active;
+}
+
+public class PinballGame {
+    public int state;
+    public int score;
+    public int display_score;
+    public int high_score;
+    public int balls_left;
+    public int multiplier;
+    public int combo;
+    public double combo_timer;
+    public double hyper_timer;
+
+    // Ball state
+    public double bx;
+    public double by;
+    public double bvx;
+    public double bvy;
+    public bool in_lane;
+    public bool gate_closed;
+
+    // Plunger state
+    public double plunger_charge;
+    public bool plunger_held;
+
+    // Flippers
+    public double l_angle;
+    public double l_omega;
+    public bool l_prev_down;
+    public double r_angle;
+    public double r_omega;
+    public bool r_prev_down;
+
+    // Slingshot flash timers
+    public double l_sling_flash;
+    public double r_sling_flash;
+
+    // Nudge & screen shake
+    public double shake_timer;
+    public double shake_mag;
+    public double nudge_cooldown;
+    public bool nudge_prev_down;
+
+    // Animation clock
+    public double clock;
+    public double trail_accum;
+    public int trail_head;
+    public int particle_cursor;
+    public int ring_cursor;
+
+    // Fixed-size pools & table elements
+    public list.List<WallSeg> walls;
+    public list.List<Bumper> bumpers;
+    public list.List<DropTarget> targets;
+    public list.List<RolloverLane> lanes;
+    public list.List<Particle> particles;
+    public list.List<Ring> rings;
+    public list.List<TrailPoint> trail;
+    public random.Rng rng;
+
+    public static function create(int saved_best) -> PinballGame {
+        var list.List<WallSeg> walls = list.list_new<WallSeg>(36);
+
+        // Outer straight walls
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 22.0, y1: 175.0, x2: 22.0, y2: 742.0, radius: 4.5, restitution: 0.65, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 498.0, y1: 175.0, x2: 498.0, y2: 742.0, radius: 4.5, restitution: 0.65, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 22.0, y1: 742.0, x2: 148.0, y2: 742.0, radius: 4.0, restitution: 0.55, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 332.0, y1: 742.0, x2: 498.0, y2: 742.0, radius: 4.0, restitution: 0.55, kick: 0.0, kind: 0 });
+
+        // Curved upper arch (16 segments)
+        var int seg = 0;
+        while (seg < 16) {
+            let double a0 = math.PI - (seg as double) * (math.PI / 16.0);
+            let double a1 = math.PI - ((seg + 1) as double) * (math.PI / 16.0);
+            let double ax0 = 260.0 + math.cos(a0) * 238.0;
+            let double ay0 = 175.0 - math.sin(a0) * 151.0;
+            let double ax1 = 260.0 + math.cos(a1) * 238.0;
+            let double ay1 = 175.0 - math.sin(a1) * 151.0;
+            list.list_push<WallSeg>(&walls, WallSeg { x1: ax0, y1: ay0, x2: ax1, y2: ay1, radius: 4.5, restitution: 0.72, kick: 0.0, kind: 0 });
+            seg = seg + 1;
+        }
+
+        // Plunger lane divider wall
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 456.0, y1: 175.0, x2: 456.0, y2: 740.0, radius: 4.0, restitution: 0.60, kick: 0.0, kind: 0 });
+
+        // Top rollover lane divider fins
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 135.0, y1: 102.0, x2: 135.0, y2: 154.0, radius: 3.5, restitution: 0.65, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 205.0, y1: 96.0, x2: 205.0, y2: 154.0, radius: 3.5, restitution: 0.65, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 275.0, y1: 96.0, x2: 275.0, y2: 154.0, radius: 3.5, restitution: 0.65, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 345.0, y1: 102.0, x2: 345.0, y2: 154.0, radius: 3.5, restitution: 0.65, kick: 0.0, kind: 0 });
+
+        // Lower funnel guide rails leading cleanly to flipper pivots
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 24.0, y1: 520.0, x2: 44.0, y2: 595.0, radius: 4.0, restitution: 0.50, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 44.0, y1: 595.0, x2: 152.0, y2: 654.0, radius: 4.0, restitution: 0.42, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 456.0, y1: 520.0, x2: 436.0, y2: 595.0, radius: 4.0, restitution: 0.50, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 436.0, y1: 595.0, x2: 328.0, y2: 654.0, radius: 4.0, restitution: 0.42, kick: 0.0, kind: 0 });
+
+        // Left slingshot (back, bottom, and active diagonal kicker face)
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 74.0, y1: 470.0, x2: 74.0, y2: 565.0, radius: 3.5, restitution: 0.55, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 74.0, y1: 565.0, x2: 132.0, y2: 586.0, radius: 3.5, restitution: 0.55, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 74.0, y1: 470.0, x2: 132.0, y2: 586.0, radius: 4.0, restitution: 0.90, kick: 470.0, kind: 1 });
+
+        // Right slingshot (back, bottom, and active diagonal kicker face)
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 406.0, y1: 470.0, x2: 406.0, y2: 565.0, radius: 3.5, restitution: 0.55, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 406.0, y1: 565.0, x2: 348.0, y2: 586.0, radius: 3.5, restitution: 0.55, kick: 0.0, kind: 0 });
+        list.list_push<WallSeg>(&walls, WallSeg { x1: 406.0, y1: 470.0, x2: 348.0, y2: 586.0, radius: 4.0, restitution: 0.90, kick: 470.0, kind: 2 });
+
+        // 3 Pop Bumpers
+        var list.List<Bumper> bumpers = list.list_new<Bumper>(3);
+        list.list_push<Bumper>(&bumpers, Bumper { x: 168.0, y: 255.0, r: 27.0, hit_timer: 0.0, color_id: 0 });
+        list.list_push<Bumper>(&bumpers, Bumper { x: 312.0, y: 255.0, r: 27.0, hit_timer: 0.0, color_id: 1 });
+        list.list_push<Bumper>(&bumpers, Bumper { x: 240.0, y: 345.0, r: 29.0, hit_timer: 0.0, color_id: 2 });
+
+        // 4 Left Drop Targets
+        var list.List<DropTarget> targets = list.list_new<DropTarget>(4);
+        list.list_push<DropTarget>(&targets, DropTarget { x: 34.0, y: 255.0, half_h: 16.0, lit: false, flash: 0.0 });
+        list.list_push<DropTarget>(&targets, DropTarget { x: 34.0, y: 300.0, half_h: 16.0, lit: false, flash: 0.0 });
+        list.list_push<DropTarget>(&targets, DropTarget { x: 34.0, y: 345.0, half_h: 16.0, lit: false, flash: 0.0 });
+        list.list_push<DropTarget>(&targets, DropTarget { x: 34.0, y: 390.0, half_h: 16.0, lit: false, flash: 0.0 });
+
+        // 3 Top Rollover Lanes (N, R, Q)
+        var list.List<RolloverLane> lanes = list.list_new<RolloverLane>(3);
+        list.list_push<RolloverLane>(&lanes, RolloverLane { x: 170.0, y: 128.0, lit: false, cooldown: 0.0, ch: 78 });
+        list.list_push<RolloverLane>(&lanes, RolloverLane { x: 240.0, y: 128.0, lit: false, cooldown: 0.0, ch: 82 });
+        list.list_push<RolloverLane>(&lanes, RolloverLane { x: 310.0, y: 128.0, lit: false, cooldown: 0.0, ch: 81 });
+
+        // Pre-allocate Particle Pool
+        var list.List<Particle> particles = list.list_new<Particle>(MAX_PARTICLES);
+        var int i = 0;
+        while (i < MAX_PARTICLES) {
+            list.list_push<Particle>(&particles, Particle {
+                active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0,
+                life: 0.0, max_life: 0.4, r: 255, g: 255, b: 255
+            });
+            i = i + 1;
+        }
+
+        // Pre-allocate Shockwave Ring Pool
+        var list.List<Ring> rings = list.list_new<Ring>(MAX_RINGS);
+        i = 0;
+        while (i < MAX_RINGS) {
+            list.list_push<Ring>(&rings, Ring {
+                active: false, x: 0.0, y: 0.0, radius: 10.0, max_radius: 60.0,
+                life: 0.0, max_life: 0.35, r: 0, g: 240, b: 255
+            });
+            i = i + 1;
+        }
+
+        // Pre-allocate Ball Trail Pool
+        var list.List<TrailPoint> trail = list.list_new<TrailPoint>(MAX_TRAIL);
+        i = 0;
+        while (i < MAX_TRAIL) {
+            list.list_push<TrailPoint>(&trail, TrailPoint { x: 477.0, y: 682.0, active: false });
+            i = i + 1;
+        }
+
+        var PinballGame g = PinballGame {
+            state: STATE_TITLE,
+            score: 0,
+            display_score: 0,
+            high_score: saved_best,
+            balls_left: 3,
+            multiplier: 1,
+            combo: 0,
+            combo_timer: 0.0,
+            hyper_timer: 0.0,
+            bx: 477.0,
+            by: 682.0,
+            bvx: 0.0,
+            bvy: 0.0,
+            in_lane: true,
+            gate_closed: false,
+            plunger_charge: 0.0,
+            plunger_held: false,
+            l_angle: L_REST_ANG,
+            l_omega: 0.0,
+            l_prev_down: false,
+            r_angle: R_REST_ANG,
+            r_omega: 0.0,
+            r_prev_down: false,
+            l_sling_flash: 0.0,
+            r_sling_flash: 0.0,
+            shake_timer: 0.0,
+            shake_mag: 0.0,
+            nudge_cooldown: 0.0,
+            nudge_prev_down: false,
+            clock: 0.0,
+            trail_accum: 0.0,
+            trail_head: 0,
+            particle_cursor: 0,
+            ring_cursor: 0,
+            walls: walls,
+            bumpers: bumpers,
+            targets: targets,
+            lanes: lanes,
+            particles: particles,
+            rings: rings,
+            trail: trail,
+            rng: random.Rng.new(0x9E3779B97F4A7C15 as uint64)
+        };
+        return g;
+    }
+
+    public function start_new_game() -> void {
+        self.state = STATE_PLAYING;
+        self.score = 0;
+        self.display_score = 0;
+        self.balls_left = 3;
+        self.multiplier = 1;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        self.hyper_timer = 0.0;
+        self.reset_targets();
+        self.reset_lanes();
+        self.spawn_ball();
+    }
+
+    public function spawn_ball() -> void {
+        self.bx = 477.0;
+        self.by = 682.0;
+        self.bvx = 0.0;
+        self.bvy = 0.0;
+        self.in_lane = true;
+        self.gate_closed = false;
+        self.plunger_charge = 0.0;
+        self.plunger_held = false;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        var int i = 0;
+        while (i < MAX_TRAIL) {
+            list.list_set<TrailPoint>(&self.trail, i, TrailPoint { x: self.bx, y: self.by, active: false });
+            i = i + 1;
+        }
+    }
+
+    function reset_targets() -> void {
+        var int i = 0;
+        while (i < 4) {
+            let DropTarget t = list.list_get<DropTarget>(&self.targets, i);
+            list.list_set<DropTarget>(&self.targets, i, DropTarget {
+                x: t.x, y: t.y, half_h: t.half_h, lit: false, flash: 0.0
+            });
+            i = i + 1;
+        }
+    }
+
+    function reset_lanes() -> void {
+        var int i = 0;
+        while (i < 3) {
+            let RolloverLane l = list.list_get<RolloverLane>(&self.lanes, i);
+            list.list_set<RolloverLane>(&self.lanes, i, RolloverLane {
+                x: l.x, y: l.y, lit: false, cooldown: 0.0, ch: l.ch
+            });
+            i = i + 1;
+        }
+    }
+
+    function add_points(int base_pts) -> void {
+        var int mult = self.multiplier;
+        if (self.hyper_timer > 0.0) {
+            mult = mult * 2;
+        }
+        self.score = self.score + base_pts * mult;
+        if (self.score > self.high_score) {
+            self.high_score = self.score;
+        }
+    }
+
+    function trigger_shake(double mag, double dur) -> void {
+        if (mag >= self.shake_mag || self.shake_timer <= 0.0) {
+            self.shake_mag = mag;
+            self.shake_timer = dur;
+        }
+    }
+
+    function rand_unit() -> double {
+        var random.Rng r = self.rng;
+        let double v = r.next_double();
+        self.rng = r;
+        return v;
+    }
+
+    function spawn_sparks(double x, double y, int count, int r, int g, int b, double speed) -> void {
+        var int k = 0;
+        while (k < count) {
+            let double ang = self.rand_unit() * math.TAU;
+            let double spd = speed * (0.35 + self.rand_unit() * 0.85);
+            let double ml = 0.24 + self.rand_unit() * 0.26;
+            list.list_set<Particle>(&self.particles, self.particle_cursor, Particle {
+                active: true,
+                x: x,
+                y: y,
+                vx: math.cos(ang) * spd,
+                vy: math.sin(ang) * spd,
+                life: ml,
+                max_life: ml,
+                r: r,
+                g: g,
+                b: b
+            });
+            self.particle_cursor = (self.particle_cursor + 1) % MAX_PARTICLES;
+            k = k + 1;
+        }
+    }
+
+    function spawn_ring(double x, double y, double start_r, double max_r, double dur, int r, int g, int b) -> void {
+        list.list_set<Ring>(&self.rings, self.ring_cursor, Ring {
+            active: true,
+            x: x,
+            y: y,
+            radius: start_r,
+            max_radius: max_r,
+            life: dur,
+            max_life: dur,
+            r: r,
+            g: g,
+            b: b
+        });
+        self.ring_cursor = (self.ring_cursor + 1) % MAX_RINGS;
+    }
+
+    function collide_segment(
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        double seg_r,
+        double restitution,
+        double kick,
+        int kind
+    ) -> void {
+        let double dx = x2 - x1;
+        let double dy = y2 - y1;
+        let double len_sq = dx * dx + dy * dy;
+        var double t = 0.0;
+        if (len_sq > 0.0001) {
+            t = ((self.bx - x1) * dx + (self.by - y1) * dy) / len_sq;
+            t = math.clamp(t, 0.0, 1.0);
+        }
+        let double cx = x1 + dx * t;
+        let double cy = y1 + dy * t;
+        let double nx_raw = self.bx - cx;
+        let double ny_raw = self.by - cy;
+        let double dist_sq = nx_raw * nx_raw + ny_raw * ny_raw;
+        let double min_dist = BALL_R + seg_r;
+        if (dist_sq < min_dist * min_dist && dist_sq > 0.000001) {
+            let double dist = math.sqrt(dist_sq);
+            let double nx = nx_raw / dist;
+            let double ny = ny_raw / dist;
+            // Push out of overlap
+            self.bx = cx + nx * min_dist;
+            self.by = cy + ny * min_dist;
+
+            let double vn = self.bvx * nx + self.bvy * ny;
+            if (vn < 0.0) {
+                let double impulse = -(1.0 + restitution) * vn;
+                self.bvx = self.bvx + nx * impulse;
+                self.bvy = self.bvy + ny * impulse;
+
+                if (kick > 0.0) {
+                    self.bvx = self.bvx + nx * kick;
+                    self.bvy = self.bvy + ny * kick;
+                    self.add_points(150);
+                    self.combo = self.combo + 1;
+                    self.combo_timer = 2.6;
+                    self.trigger_shake(4.5, 0.14);
+                    if (kind == 1) {
+                        self.l_sling_flash = 0.25;
+                        self.spawn_sparks(cx, cy, 12, 0, 245, 255, 260.0);
+                        self.spawn_ring(cx, cy, 10.0, 48.0, 0.28, 0, 240, 255);
+                    } else if (kind == 2) {
+                        self.r_sling_flash = 0.25;
+                        self.spawn_sparks(cx, cy, 12, 255, 65, 200, 260.0);
+                        self.spawn_ring(cx, cy, 10.0, 48.0, 0.28, 255, 65, 200);
+                    }
+                    sfx.play_slingshot();
+                }
+            }
+        }
+    }
+
+    function collide_flipper(
+        double px,
+        double py,
+        double angle,
+        double omega,
+        bool is_left
+    ) -> void {
+        let double ex = px + math.cos(angle) * FLIPPER_LEN;
+        let double ey = py + math.sin(angle) * FLIPPER_LEN;
+        let double dx = ex - px;
+        let double dy = ey - py;
+        let double len_sq = dx * dx + dy * dy;
+        var double t = ((self.bx - px) * dx + (self.by - py) * dy) / len_sq;
+        t = math.clamp(t, 0.0, 1.0);
+        let double cx = px + dx * t;
+        let double cy = py + dy * t;
+        let double flip_r = FLIPPER_R1 + (FLIPPER_R2 - FLIPPER_R1) * t;
+        let double nx_raw = self.bx - cx;
+        let double ny_raw = self.by - cy;
+        let double dist_sq = nx_raw * nx_raw + ny_raw * ny_raw;
+        let double min_dist = BALL_R + flip_r;
+
+        if (dist_sq < min_dist * min_dist && dist_sq > 0.000001) {
+            let double dist = math.sqrt(dist_sq);
+            let double nx = nx_raw / dist;
+            let double ny = ny_raw / dist;
+            self.bx = cx + nx * (min_dist + 0.3);
+            self.by = cy + ny * (min_dist + 0.3);
+
+            // Surface tangential velocity from flipper rotation
+            let double lever = t * FLIPPER_LEN;
+            let double svx = -math.sin(angle) * omega * lever;
+            let double svy = math.cos(angle) * omega * lever;
+
+            let double rvx = self.bvx - svx;
+            let double rvy = self.bvy - svy;
+            let double rvn = rvx * nx + rvy * ny;
+            if (rvn < 0.0) {
+                let double e = 0.56;
+                let double j = -(1.0 + e) * rvn;
+                self.bvx = self.bvx + nx * j;
+                self.bvy = self.bvy + ny * j;
+
+                // Crisp upward kick when actively swinging up
+                let bool swinging_up = (is_left && omega < -2.0) || (!is_left && omega > 2.0);
+                if (swinging_up) {
+                    let double boost = 240.0 + lever * 3.6;
+                    self.bvx = self.bvx + nx * boost * 0.45;
+                    self.bvy = self.bvy + ny * boost;
+                    self.spawn_sparks(cx, cy, 8, 120, 245, 255, 200.0);
+                }
+            }
+        }
+    }
+
+    public function update(
+        double dt,
+        bool left_down,
+        bool right_down,
+        bool launch_down,
+        bool nudge_down,
+        bool start_pressed
+    ) -> void {
+        self.clock = self.clock + dt;
+
+        // Smooth score roll-up animation
+        if (self.display_score < self.score) {
+            let int diff = self.score - self.display_score;
+            var int step = (diff / 6) + 15;
+            if (step > diff) { step = diff; }
+            self.display_score = self.display_score + step;
+        }
+
+        // Update particles & rings even on title/gameover for lively polish
+        var int i = 0;
+        while (i < MAX_PARTICLES) {
+            var Particle p = list.list_get<Particle>(&self.particles, i);
+            if (p.active) {
+                p.life = p.life - dt;
+                if (p.life <= 0.0) {
+                    p.active = false;
+                } else {
+                    p.x = p.x + p.vx * dt;
+                    p.y = p.y + p.vy * dt;
+                    p.vy = p.vy + 240.0 * dt;
+                    p.vx = p.vx * 0.97;
+                }
+                list.list_set<Particle>(&self.particles, i, p);
+            }
+            i = i + 1;
+        }
+
+        i = 0;
+        while (i < MAX_RINGS) {
+            var Ring rg = list.list_get<Ring>(&self.rings, i);
+            if (rg.active) {
+                rg.life = rg.life - dt;
+                if (rg.life <= 0.0) {
+                    rg.active = false;
+                } else {
+                    let double u = 1.0 - (rg.life / rg.max_life);
+                    rg.radius = 16.0 + (rg.max_radius - 16.0) * u;
+                }
+                list.list_set<Ring>(&self.rings, i, rg);
+            }
+            i = i + 1;
+        }
+
+        if (self.state != STATE_PLAYING) {
+            if (start_pressed) {
+                self.start_new_game();
+            }
+            return;
+        }
+
+        // Timers
+        if (self.combo_timer > 0.0) {
+            self.combo_timer = self.combo_timer - dt;
+            if (self.combo_timer <= 0.0) {
+                self.combo = 0;
+            }
+        }
+        if (self.hyper_timer > 0.0) {
+            self.hyper_timer = self.hyper_timer - dt;
+            if (self.hyper_timer < 0.0) { self.hyper_timer = 0.0; }
+        }
+        if (self.l_sling_flash > 0.0) { self.l_sling_flash = self.l_sling_flash - dt; }
+        if (self.r_sling_flash > 0.0) { self.r_sling_flash = self.r_sling_flash - dt; }
+        if (self.shake_timer > 0.0) { self.shake_timer = self.shake_timer - dt; }
+        if (self.nudge_cooldown > 0.0) { self.nudge_cooldown = self.nudge_cooldown - dt; }
+
+        // Flipper trigger SFX on press edge
+        if (left_down && !self.l_prev_down) {
+            sfx.play_flipper();
+        }
+        if (right_down && !self.r_prev_down) {
+            sfx.play_flipper();
+        }
+        self.l_prev_down = left_down;
+        self.r_prev_down = right_down;
+
+        // Table Nudge (W / UP)
+        if (nudge_down && !self.nudge_prev_down && self.nudge_cooldown <= 0.0 && !self.in_lane) {
+            self.bvy = self.bvy - 185.0;
+            let double side = (self.rand_unit() - 0.5) * 140.0;
+            self.bvx = self.bvx + side;
+            self.nudge_cooldown = 0.65;
+            self.trigger_shake(5.0, 0.14);
+        }
+        self.nudge_prev_down = nudge_down;
+
+        // Plunger charge & release
+        if (self.in_lane) {
+            if (launch_down) {
+                self.plunger_held = true;
+                self.plunger_charge = math.clamp(self.plunger_charge + dt * 1.25, 0.0, 1.0);
+            } else if (self.plunger_held) {
+                let double power = 1040.0 + 380.0 * self.plunger_charge;
+                let double jitter = (self.rand_unit() - 0.5) * 28.0;
+                self.by = math.min(self.by, 680.0);
+                self.bvy = -power;
+                self.bvx = jitter;
+                self.in_lane = false;
+                self.plunger_held = false;
+                self.plunger_charge = 0.0;
+                sfx.play_launch();
+                self.spawn_sparks(self.bx, self.by + 12.0, 14, 0, 240, 255, 220.0);
+            }
+        }
+
+        // Decay bumper, target, and lane timers
+        i = 0;
+        while (i < 3) {
+            var Bumper bm = list.list_get<Bumper>(&self.bumpers, i);
+            if (bm.hit_timer > 0.0) {
+                bm.hit_timer = bm.hit_timer - dt;
+                if (bm.hit_timer < 0.0) { bm.hit_timer = 0.0; }
+                list.list_set<Bumper>(&self.bumpers, i, bm);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 4) {
+            var DropTarget tg = list.list_get<DropTarget>(&self.targets, i);
+            if (tg.flash > 0.0) {
+                tg.flash = tg.flash - dt;
+                if (tg.flash < 0.0) { tg.flash = 0.0; }
+                list.list_set<DropTarget>(&self.targets, i, tg);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 3) {
+            var RolloverLane ln = list.list_get<RolloverLane>(&self.lanes, i);
+            if (ln.cooldown > 0.0) {
+                ln.cooldown = ln.cooldown - dt;
+                if (ln.cooldown < 0.0) { ln.cooldown = 0.0; }
+                list.list_set<RolloverLane>(&self.lanes, i, ln);
+            }
+            i = i + 1;
+        }
+
+        // Sub-stepped physics (8 substeps per frame for rock-solid collision precision)
+        let int substeps = 8;
+        let double sub_dt = dt / (substeps as double);
+        let int wall_count = list.list_len<WallSeg>(&self.walls);
+
+        var int step = 0;
+        while (step < substeps) {
+            // Update flippers smoothly each substep
+            let double l_target = left_down ? L_UP_ANG : L_REST_ANG;
+            let double l_speed = left_down ? 20.0 : 12.5;
+            let double l_prev = self.l_angle;
+            if (self.l_angle > l_target) {
+                self.l_angle = math.max(l_target, self.l_angle - l_speed * sub_dt);
+            } else if (self.l_angle < l_target) {
+                self.l_angle = math.min(l_target, self.l_angle + l_speed * sub_dt);
+            }
+            self.l_omega = (self.l_angle - l_prev) / sub_dt;
+
+            let double r_target = right_down ? R_UP_ANG : R_REST_ANG;
+            let double r_speed = right_down ? 20.0 : 12.5;
+            let double r_prev = self.r_angle;
+            if (self.r_angle < r_target) {
+                self.r_angle = math.min(r_target, self.r_angle + r_speed * sub_dt);
+            } else if (self.r_angle > r_target) {
+                self.r_angle = math.max(r_target, self.r_angle - r_speed * sub_dt);
+            }
+            self.r_omega = (self.r_angle - r_prev) / sub_dt;
+
+            if (self.in_lane) {
+                // Ball sits on top of the spring plunger
+                let double plunger_top = 694.0 + self.plunger_charge * 34.0;
+                self.bx = 477.0;
+                self.by = plunger_top - BALL_R;
+                self.bvx = 0.0;
+                self.bvy = 0.0;
+            } else {
+                // Integrate ball
+                self.bvy = self.bvy + GRAVITY * sub_dt;
+                self.bvx = self.bvx * 0.9995;
+                self.bvy = self.bvy * 0.9995;
+
+                // Speed cap & anti-balance safeguard on fin tips
+                let double spd_sq = self.bvx * self.bvx + self.bvy * self.bvy;
+                if (spd_sq < 25.0 && self.by < 630.0) {
+                    self.bvx = self.bvx + (self.rand_unit() - 0.5) * 35.0;
+                }
+                if (spd_sq > MAX_SPEED * MAX_SPEED) {
+                    let double inv = MAX_SPEED / math.sqrt(spd_sq);
+                    self.bvx = self.bvx * inv;
+                    self.bvy = self.bvy * inv;
+                }
+
+                self.bx = self.bx + self.bvx * sub_dt;
+                self.by = self.by + self.bvy * sub_dt;
+
+                // Close one-way launch gate once ball clears the right lane
+                if (!self.gate_closed && self.bx < 444.0) {
+                    self.gate_closed = true;
+                }
+
+                // Plunger lane floor only catches the ball when falling downward
+                if (!self.gate_closed && self.bx > 456.0 && self.by > 683.0 && self.bvy > 0.0) {
+                    self.by = 682.0;
+                    self.bvx = 0.0;
+                    self.bvy = 0.0;
+                    self.in_lane = true;
+                }
+
+                // Collide static walls
+                var int w = 0;
+                while (w < wall_count) {
+                    let WallSeg seg = list.list_get<WallSeg>(&self.walls, w);
+                    self.collide_segment(seg.x1, seg.y1, seg.x2, seg.y2, seg.radius, seg.restitution, seg.kick, seg.kind);
+                    w = w + 1;
+                }
+
+                // Collide one-way launch gate when closed
+                if (self.gate_closed) {
+                    self.collide_segment(456.0, 175.0, 488.0, 118.0, 4.0, 0.70, 0.0, 0);
+                }
+
+                // Collide flippers
+                self.collide_flipper(L_PIVOT_X, L_PIVOT_Y, self.l_angle, self.l_omega, true);
+                self.collide_flipper(R_PIVOT_X, R_PIVOT_Y, self.r_angle, self.r_omega, false);
+
+                // Collide Pop Bumpers
+                var int b_idx = 0;
+                while (b_idx < 3) {
+                    var Bumper bm = list.list_get<Bumper>(&self.bumpers, b_idx);
+                    let double dx = self.bx - bm.x;
+                    let double dy = self.by - bm.y;
+                    let double d2 = dx * dx + dy * dy;
+                    let double md = BALL_R + bm.r;
+                    if (d2 < md * md && d2 > 0.0001) {
+                        let double d = math.sqrt(d2);
+                        let double nx = dx / d;
+                        let double ny = dy / d;
+                        self.bx = bm.x + nx * (md + 0.5);
+                        self.by = bm.y + ny * (md + 0.5);
+
+                        let double speed_out = math.max(580.0, math.sqrt(self.bvx * self.bvx + self.bvy * self.bvy) * 1.08);
+                        self.bvx = nx * speed_out;
+                        self.bvy = ny * speed_out;
+
+                        bm.hit_timer = 0.28;
+                        list.list_set<Bumper>(&self.bumpers, b_idx, bm);
+
+                        self.combo = self.combo + 1;
+                        self.combo_timer = 2.6;
+                        self.add_points(250 + self.combo * 25);
+                        self.trigger_shake(4.0, 0.12);
+                        sfx.play_bumper();
+
+                        if (bm.color_id == 0) {
+                            self.spawn_sparks(bm.x + nx * bm.r, bm.y + ny * bm.r, 14, 0, 245, 255, 280.0);
+                            self.spawn_ring(bm.x, bm.y, bm.r, bm.r + 36.0, 0.30, 0, 245, 255);
+                        } else if (bm.color_id == 1) {
+                            self.spawn_sparks(bm.x + nx * bm.r, bm.y + ny * bm.r, 14, 255, 65, 200, 280.0);
+                            self.spawn_ring(bm.x, bm.y, bm.r, bm.r + 36.0, 0.30, 255, 65, 200);
+                        } else {
+                            self.spawn_sparks(bm.x + nx * bm.r, bm.y + ny * bm.r, 14, 255, 215, 60, 280.0);
+                            self.spawn_ring(bm.x, bm.y, bm.r, bm.r + 36.0, 0.30, 255, 215, 60);
+                        }
+                    }
+                    b_idx = b_idx + 1;
+                }
+
+                // Collide Left Drop Targets
+                var int t_idx = 0;
+                var bool all_targets_lit = true;
+                var bool target_newly_hit = false;
+                while (t_idx < 4) {
+                    var DropTarget tg = list.list_get<DropTarget>(&self.targets, t_idx);
+                    if (self.bx - BALL_R < tg.x + 8.0 && self.by > tg.y - tg.half_h - 4.0 && self.by < tg.y + tg.half_h + 4.0) {
+                        self.bx = tg.x + 8.0 + BALL_R;
+                        if (self.bvx < 0.0) {
+                            self.bvx = math.max(310.0, -self.bvx * 0.95);
+                        }
+                        if (!tg.lit) {
+                            tg.lit = true;
+                            tg.flash = 0.35;
+                            target_newly_hit = true;
+                            self.add_points(350);
+                            self.spawn_sparks(tg.x + 8.0, tg.y, 10, 60, 255, 175, 240.0);
+                            sfx.play_target();
+                        } else {
+                            tg.flash = 0.2;
+                            self.add_points(100);
+                        }
+                        list.list_set<DropTarget>(&self.targets, t_idx, tg);
+                    }
+                    if (!tg.lit) {
+                        all_targets_lit = false;
+                    }
+                    t_idx = t_idx + 1;
+                }
+                if (target_newly_hit && all_targets_lit) {
+                    self.hyper_timer = 10.0;
+                    self.add_points(2500);
+                    self.trigger_shake(6.0, 0.22);
+                    self.spawn_ring(240.0, 345.0, 25.0, 180.0, 0.55, 60, 255, 195);
+                    self.spawn_sparks(240.0, 345.0, 28, 60, 255, 195, 360.0);
+                    sfx.play_bonus();
+                    self.reset_targets();
+                }
+
+                // Check Top Rollover Lanes (N-R-Q)
+                var int l_idx = 0;
+                var bool all_lanes_lit = true;
+                var bool lane_newly_lit = false;
+                while (l_idx < 3) {
+                    var RolloverLane ln = list.list_get<RolloverLane>(&self.lanes, l_idx);
+                    if (ln.cooldown <= 0.0 && math.abs(self.bx - ln.x) < 22.0 && math.abs(self.by - ln.y) < 18.0) {
+                        ln.cooldown = 0.45;
+                        if (!ln.lit) {
+                            ln.lit = true;
+                            lane_newly_lit = true;
+                            self.add_points(200);
+                            self.spawn_sparks(ln.x, ln.y, 10, 255, 220, 70, 210.0);
+                            sfx.play_target();
+                        } else {
+                            self.add_points(75);
+                        }
+                        list.list_set<RolloverLane>(&self.lanes, l_idx, ln);
+                    }
+                    if (!ln.lit) {
+                        all_lanes_lit = false;
+                    }
+                    l_idx = l_idx + 1;
+                }
+                if (lane_newly_lit && all_lanes_lit) {
+                    if (self.multiplier < 5) {
+                        self.multiplier = self.multiplier + 1;
+                    }
+                    self.add_points(1500);
+                    self.trigger_shake(5.5, 0.20);
+                    self.spawn_ring(240.0, 128.0, 18.0, 130.0, 0.45, 255, 220, 70);
+                    self.spawn_sparks(240.0, 128.0, 24, 255, 220, 70, 320.0);
+                    sfx.play_bonus();
+                    self.reset_lanes();
+                }
+
+                // Ball drained below table
+                if (self.by > 768.0) {
+                    sfx.play_drain();
+                    self.balls_left = self.balls_left - 1;
+                    self.multiplier = 1;
+                    self.hyper_timer = 0.0;
+                    if (self.balls_left <= 0) {
+                        self.state = STATE_GAMEOVER;
+                    } else {
+                        self.spawn_ball();
+                    }
+                    break;
+                }
+            }
+
+            step = step + 1;
+        }
+
+        // Record ball trail at ~60Hz
+        self.trail_accum = self.trail_accum + dt;
+        if (self.trail_accum >= 0.012) {
+            self.trail_accum = 0.0;
+            list.list_set<TrailPoint>(&self.trail, self.trail_head, TrailPoint {
+                x: self.bx,
+                y: self.by,
+                active: !self.in_lane
+            });
+            self.trail_head = (self.trail_head + 1) % MAX_TRAIL;
+        }
+    }
+
+    public function render(
+        borrow mut ptr canvas.Canvas screen,
+        borrow ptr canvas.Canvas bg,
+        borrow ptr canvas.Canvas ball_sprite,
+        borrow ptr canvas.Canvas glow_cyan,
+        borrow ptr canvas.Canvas glow_magenta,
+        borrow ptr canvas.Canvas glow_gold,
+        int fps
+    ) -> void {
+        // Compute screen shake offset
+        var int sx = 0;
+        var int sy = 0;
+        if (self.shake_timer > 0.0) {
+            let double decay = self.shake_timer * 6.0;
+            let double m = math.min(1.0, decay) * self.shake_mag;
+            sx = (math.sin(self.clock * 78.0) * m) as int;
+            sy = (math.cos(self.clock * 92.0) * m) as int;
+        }
+
+        // 1. Fast opaque blit of pre-baked static playfield & cabinet HUD
+        if (sx != 0 || sy != 0) {
+            (*screen).clear(gfx.rgb(8, 10, 22));
+        }
+        (*screen).blit_alpha(bg, sx, sy);
+
+        // Hyper Mode electric aura pulse along playfield border
+        if (self.hyper_timer > 0.0) {
+            let double pulse = 0.5 + 0.5 * math.sin(self.clock * 14.0);
+            let int a = (45.0 + 75.0 * pulse) as int;
+            let uint32 hcol = gfx.argb(a, 50, 255, 195);
+            var int y = 175;
+            while (y < 740) {
+                gfx.blend_pixel(screen, 26 + sx, y + sy, hcol);
+                gfx.blend_pixel(screen, 27 + sx, y + sy, hcol);
+                gfx.blend_pixel(screen, 451 + sx, y + sy, hcol);
+                gfx.blend_pixel(screen, 452 + sx, y + sy, hcol);
+                y = y + 2;
+            }
+        }
+
+        // 2. Render Top Rollover Lanes (N-R-Q)
+        var int i = 0;
+        while (i < 3) {
+            let RolloverLane ln = list.list_get<RolloverLane>(&self.lanes, i);
+            let int lx = (ln.x as int) + sx;
+            let int ly = (ln.y as int) + sy;
+            if (ln.lit) {
+                (*screen).blit_alpha(glow_gold, lx - 48, ly - 48);
+                (*screen).draw_circle(lx as int32, ly as int32, 14 as int32, gfx.rgb(255, 215, 65));
+                font.draw_char(screen, lx - 5, ly - 7, 2, gfx.rgb(20, 16, 10), ln.ch);
+            } else {
+                (*screen).draw_circle(lx as int32, ly as int32, 14 as int32, gfx.rgb(26, 28, 52));
+                gfx.draw_ring_alpha(screen, lx, ly, 12.5, 14.5, 180, 120, 140, 210);
+                font.draw_char(screen, lx - 5, ly - 7, 2, gfx.rgb(125, 145, 200), ln.ch);
+            }
+            i = i + 1;
+        }
+
+        // 3. Render Left Drop Targets
+        i = 0;
+        while (i < 4) {
+            let DropTarget tg = list.list_get<DropTarget>(&self.targets, i);
+            let int tx = (tg.x as int) + sx;
+            let int ty = (tg.y as int) + sy;
+            if (tg.lit) {
+                (*screen).blit_alpha(glow_cyan, tx - 48, ty - 48);
+                (*screen).fill_rect((tx - 4) as int32, (ty - 14) as int32, 10 as int32, 28 as int32, gfx.rgb(70, 255, 195));
+                (*screen).fill_rect((tx - 2) as int32, (ty - 11) as int32, 6 as int32, 22 as int32, gfx.rgb(225, 255, 245));
+            } else {
+                (*screen).fill_rect((tx - 4) as int32, (ty - 14) as int32, 10 as int32, 28 as int32, gfx.rgb(42, 34, 78));
+                (*screen).fill_rect((tx + 4) as int32, (ty - 14) as int32, 3 as int32, 28 as int32, gfx.rgb(0, 225, 255));
+            }
+            i = i + 1;
+        }
+
+        // 4. Render Active Slingshot Faces (glow brighter on hit!)
+        let uint32 ls_rim = (self.l_sling_flash > 0.0) ? gfx.rgb(255, 255, 255) : gfx.rgb(0, 235, 255);
+        let uint32 ls_core = (self.l_sling_flash > 0.0) ? gfx.rgb(190, 255, 255) : gfx.rgb(120, 245, 255);
+        gfx.draw_capsule(screen, 74.0 + (sx as double), 470.0 + (sy as double), 132.0 + (sx as double), 586.0 + (sy as double), 4.5, 4.5, ls_rim, ls_core);
+
+        let uint32 rs_rim = (self.r_sling_flash > 0.0) ? gfx.rgb(255, 255, 255) : gfx.rgb(255, 65, 200);
+        let uint32 rs_core = (self.r_sling_flash > 0.0) ? gfx.rgb(255, 215, 250) : gfx.rgb(255, 175, 235);
+        gfx.draw_capsule(screen, 406.0 + (sx as double), 470.0 + (sy as double), 348.0 + (sx as double), 586.0 + (sy as double), 4.5, 4.5, rs_rim, rs_core);
+
+        // 5. Render One-Way Launch Gate indicator when closed
+        if (self.gate_closed) {
+            gfx.draw_capsule(screen, 456.0 + (sx as double), 175.0 + (sy as double), 488.0 + (sx as double), 118.0 + (sy as double), 3.0, 3.0, gfx.rgb(255, 70, 140), gfx.rgb(255, 200, 220));
+        }
+
+        // 6. Render 3 High-Voltage Pop Bumpers with radial glow & recoil
+        i = 0;
+        while (i < 3) {
+            let Bumper bm = list.list_get<Bumper>(&self.bumpers, i);
+            let int cx = (bm.x as int) + sx;
+            let int cy = (bm.y as int) + sy;
+            let double recoil = (bm.hit_timer > 0.0) ? (4.5 * (bm.hit_timer / 0.28)) : 0.0;
+            let int rad = (bm.r + recoil) as int;
+
+            if (bm.color_id == 0) {
+                (*screen).blit_alpha(glow_cyan, cx - 48, cy - 48);
+                let uint32 outer = (bm.hit_timer > 0.0) ? gfx.rgb(220, 255, 255) : gfx.rgb(0, 225, 255);
+                let uint32 mid = gfx.rgb(14, 52, 86);
+                let uint32 cap = (bm.hit_timer > 0.0) ? gfx.rgb(255, 255, 255) : gfx.rgb(90, 245, 255);
+                (*screen).draw_circle(cx as int32, cy as int32, rad as int32, outer);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 4) as int32, mid);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 11) as int32, cap);
+            } else if (bm.color_id == 1) {
+                (*screen).blit_alpha(glow_magenta, cx - 48, cy - 48);
+                let uint32 outer = (bm.hit_timer > 0.0) ? gfx.rgb(255, 220, 255) : gfx.rgb(255, 55, 195);
+                let uint32 mid = gfx.rgb(72, 16, 68);
+                let uint32 cap = (bm.hit_timer > 0.0) ? gfx.rgb(255, 255, 255) : gfx.rgb(255, 140, 230);
+                (*screen).draw_circle(cx as int32, cy as int32, rad as int32, outer);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 4) as int32, mid);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 11) as int32, cap);
+            } else {
+                (*screen).blit_alpha(glow_gold, cx - 48, cy - 48);
+                let uint32 outer = (bm.hit_timer > 0.0) ? gfx.rgb(255, 255, 220) : gfx.rgb(255, 200, 45);
+                let uint32 mid = gfx.rgb(78, 52, 12);
+                let uint32 cap = (bm.hit_timer > 0.0) ? gfx.rgb(255, 255, 255) : gfx.rgb(255, 230, 120);
+                (*screen).draw_circle(cx as int32, cy as int32, rad as int32, outer);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 4) as int32, mid);
+                (*screen).draw_circle(cx as int32, cy as int32, (rad - 12) as int32, cap);
+            }
+            i = i + 1;
+        }
+
+        // 7. Render Spring Plunger & Power Gauge in Right Lane
+        let int plunger_y = ((694.0 + self.plunger_charge * 34.0) as int) + sy;
+        let int lane_x = 477 + sx;
+        // Plunger head cap
+        (*screen).fill_rect((lane_x - 12) as int32, plunger_y as int32, 24 as int32, 7 as int32, gfx.rgb(0, 235, 255));
+        (*screen).fill_rect((lane_x - 9) as int32, (plunger_y + 2) as int32, 18 as int32, 3 as int32, gfx.rgb(220, 250, 255));
+        // Plunger rod
+        (*screen).fill_rect((lane_x - 3) as int32, (plunger_y + 7) as int32, 6 as int32, (740 + sy - (plunger_y + 7)) as int32, gfx.rgb(120, 135, 175));
+        // Compressing neon coil rings
+        let int spring_h = (738 + sy) - (plunger_y + 8);
+        if (spring_h > 6) {
+            let int cr = (60.0 + 195.0 * self.plunger_charge) as int;
+            let int cg = (230.0 - 150.0 * self.plunger_charge) as int;
+            let int cb = (255.0 - 190.0 * self.plunger_charge) as int;
+            let uint32 coil_col = gfx.rgb(cr, cg, cb);
+            var int c = 0;
+            while (c < 5) {
+                let int cy_coil = plunger_y + 10 + (c * spring_h) / 5;
+                (*screen).fill_rect((lane_x - 9) as int32, cy_coil as int32, 18 as int32, 3 as int32, coil_col);
+                c = c + 1;
+            }
+        }
+
+        // 8. Render Articulated Dual Flippers
+        let double lx2 = L_PIVOT_X + math.cos(self.l_angle) * FLIPPER_LEN;
+        let double ly2 = L_PIVOT_Y + math.sin(self.l_angle) * FLIPPER_LEN;
+        gfx.draw_capsule(
+            screen,
+            L_PIVOT_X + (sx as double), L_PIVOT_Y + (sy as double),
+            lx2 + (sx as double), ly2 + (sy as double),
+            FLIPPER_R1, FLIPPER_R2,
+            gfx.rgb(0, 235, 255), gfx.rgb(220, 248, 255)
+        );
+        (*screen).draw_circle((L_PIVOT_X as int + sx) as int32, (L_PIVOT_Y as int + sy) as int32, 4 as int32, gfx.rgb(255, 65, 195));
+
+        let double rx2 = R_PIVOT_X + math.cos(self.r_angle) * FLIPPER_LEN;
+        let double ry2 = R_PIVOT_Y + math.sin(self.r_angle) * FLIPPER_LEN;
+        gfx.draw_capsule(
+            screen,
+            R_PIVOT_X + (sx as double), R_PIVOT_Y + (sy as double),
+            rx2 + (sx as double), ry2 + (sy as double),
+            FLIPPER_R1, FLIPPER_R2,
+            gfx.rgb(255, 65, 195), gfx.rgb(255, 225, 248)
+        );
+        (*screen).draw_circle((R_PIVOT_X as int + sx) as int32, (R_PIVOT_Y as int + sy) as int32, 4 as int32, gfx.rgb(0, 235, 255));
+
+        // 9. Render Expanding Shockwave Rings
+        i = 0;
+        while (i < MAX_RINGS) {
+            let Ring rg = list.list_get<Ring>(&self.rings, i);
+            if (rg.active) {
+                let double u = rg.life / rg.max_life;
+                let int a = (u * 195.0) as int;
+                gfx.draw_ring_alpha(screen, (rg.x as int) + sx, (rg.y as int) + sy, rg.radius - 3.0, rg.radius, a, rg.r, rg.g, rg.b);
+            }
+            i = i + 1;
+        }
+
+        // 10. Render Glowing Ball Motion Trail
+        i = 0;
+        while (i < MAX_TRAIL) {
+            let int idx = (self.trail_head + i) % MAX_TRAIL;
+            let TrailPoint tp = list.list_get<TrailPoint>(&self.trail, idx);
+            if (tp.active) {
+                let double frac = ((i + 1) as double) / (MAX_TRAIL as double);
+                let int a = (frac * 115.0) as int;
+                let int rad = (3.0 + frac * 5.5) as int;
+                let int tx = (tp.x as int) + sx;
+                let int ty = (tp.y as int) + sy;
+                let int cr = (self.hyper_timer > 0.0) ? 70 : 0;
+                let int cg = (self.hyper_timer > 0.0) ? 255 : 225;
+                let int cb = (self.hyper_timer > 0.0) ? 195 : 255;
+                gfx.draw_ring_alpha(screen, tx, ty, 0.0, rad as double, a, cr, cg, cb);
+            }
+            i = i + 1;
+        }
+
+        // 11. Render Chrome Pinball with subtle neon aura
+        let int ball_cx = (self.bx as int) + sx;
+        let int ball_cy = (self.by as int) + sy;
+        (*screen).blit_alpha(glow_cyan, ball_cx - 48, ball_cy - 48);
+        (*screen).blit_alpha(ball_sprite, ball_cx - 13, ball_cy - 13);
+
+        // 12. Render Spark Particles
+        i = 0;
+        while (i < MAX_PARTICLES) {
+            let Particle p = list.list_get<Particle>(&self.particles, i);
+            if (p.active) {
+                let double u = p.life / p.max_life;
+                let int a = (u * 245.0) as int;
+                let uint32 pcol = gfx.argb(a, p.r, p.g, p.b);
+                let int px = (p.x as int) + sx;
+                let int py = (p.y as int) + sy;
+                gfx.blend_pixel(screen, px, py, pcol);
+                gfx.blend_pixel(screen, px + 1, py, pcol);
+                gfx.blend_pixel(screen, px, py + 1, pcol);
+                gfx.blend_pixel(screen, px + 1, py + 1, pcol);
+            }
+            i = i + 1;
+        }
+
+        // 13. Render Dynamic HUD Readouts (Right Backglass Panel)
+        // Score (7-digit illuminated arcade readout)
+        font.draw_int_padded(screen, gfx.HUD_X + 28, 146, 4, gfx.rgb(0, 245, 255), self.display_score, 7);
+        // High Score
+        font.draw_int_padded(screen, gfx.HUD_X + 28, 242, 3, gfx.rgb(255, 215, 70), self.high_score, 7);
+
+        // Multiplier badges (1X .. 5X)
+        var int m = 1;
+        while (m <= 5) {
+            let int mx = gfx.HUD_X + 28 + (m - 1) * 41;
+            let int my = 328;
+            if (m <= self.multiplier) {
+                (*screen).fill_rect(mx as int32, my as int32, 34 as int32, 22 as int32, gfx.rgb(255, 55, 190));
+                font.draw_char(screen, mx + 6, my + 4, 2, gfx.rgb(255, 255, 255), 48 + m);
+                font.draw_char(screen, mx + 18, my + 4, 2, gfx.rgb(255, 255, 255), 88);
+            } else {
+                (*screen).fill_rect(mx as int32, my as int32, 34 as int32, 22 as int32, gfx.rgb(24, 26, 48));
+                font.draw_char(screen, mx + 6, my + 4, 2, gfx.rgb(80, 90, 130), 48 + m);
+                font.draw_char(screen, mx + 18, my + 4, 2, gfx.rgb(80, 90, 130), 88);
+            }
+            m = m + 1;
+        }
+
+        // Hyper Mode Charge Bar
+        (*screen).fill_rect((gfx.HUD_X + 28) as int32, 384 as int32, 200 as int32, 12 as int32, gfx.rgb(20, 24, 44));
+        if (self.hyper_timer > 0.0) {
+            let int hw = ((self.hyper_timer / 10.0) * 196.0) as int;
+            (*screen).fill_rect((gfx.HUD_X + 30) as int32, 386 as int32, hw as int32, 8 as int32, gfx.rgb(65, 255, 195));
+        } else {
+            // Show target progress toward Hyper Mode
+            var int lit_cnt = 0;
+            var int ti = 0;
+            while (ti < 4) {
+                if (list.list_get<DropTarget>(&self.targets, ti).lit) {
+                    lit_cnt = lit_cnt + 1;
+                }
+                ti = ti + 1;
+            }
+            if (lit_cnt > 0) {
+                let int pw = lit_cnt * 49;
+                (*screen).fill_rect((gfx.HUD_X + 30) as int32, 386 as int32, pw as int32, 8 as int32, gfx.rgb(0, 185, 235));
+            }
+        }
+
+        // Balls remaining (visual chrome pinball sprites)
+        var int bi = 0;
+        while (bi < 3) {
+            let int bx_ico = gfx.HUD_X + 44 + bi * 42;
+            let int by_ico = 472;
+            if (bi < self.balls_left) {
+                (*screen).blit_alpha(ball_sprite, bx_ico - 13, by_ico - 13);
+            } else {
+                (*screen).draw_circle(bx_ico as int32, by_ico as int32, 10 as int32, gfx.rgb(22, 26, 44));
+            }
+            bi = bi + 1;
+        }
+
+        // Live FPS & Substep Telemetry
+        font.draw_text(screen, gfx.HUD_X + 28, 544, 2, gfx.rgb(70, 255, 180), "FPS:");
+        font.draw_int(screen, gfx.HUD_X + 82, 544, 2, gfx.rgb(230, 255, 245), fps);
+        font.draw_text(screen, gfx.HUD_X + 150, 544, 2, gfx.rgb(110, 180, 235), "8X");
+
+        // Launch prompt when ball is waiting in plunger lane
+        if (self.state == STATE_PLAYING && self.in_lane) {
+            let double blink = math.sin(self.clock * 7.0);
+            if (blink > -0.3) {
+                font.draw_text_centered(screen, 240, 560, 2, gfx.rgb(0, 245, 255), "HOLD SPACE TO LAUNCH");
+            }
+        }
+
+        // Title & Game Over Overlays
+        if (self.state == STATE_TITLE) {
+            gfx.draw_panel(screen, 72, 270, 340, 210, gfx.rgb(12, 14, 32), gfx.rgb(0, 230, 255), gfx.rgb(255, 55, 195));
+            font.draw_text_centered(screen, 242, 298, 4, gfx.rgb(0, 245, 255), "NEON");
+            font.draw_text_centered(screen, 242, 342, 3, gfx.rgb(255, 70, 200), "PINBALL");
+            font.draw_text_centered(screen, 242, 386, 1, gfx.rgb(170, 195, 235), "POWERED BY NIRQOBA WIN32");
+            if (math.sin(self.clock * 6.0) > -0.25) {
+                font.draw_text_centered(screen, 242, 428, 2, gfx.rgb(255, 225, 80), "PRESS SPACE OR ENTER");
+            }
+        } else if (self.state == STATE_GAMEOVER) {
+            gfx.draw_panel(screen, 72, 275, 340, 200, gfx.rgb(18, 12, 30), gfx.rgb(255, 65, 150), gfx.rgb(255, 210, 60));
+            font.draw_text_centered(screen, 242, 304, 3, gfx.rgb(255, 75, 145), "GAME OVER");
+            font.draw_text_centered(screen, 242, 352, 2, gfx.rgb(160, 215, 255), "FINAL SCORE");
+            font.draw_int_padded(screen, 180, 382, 3, gfx.rgb(0, 245, 255), self.score, 7);
+            if (math.sin(self.clock * 6.0) > -0.25) {
+                font.draw_text_centered(screen, 242, 430, 2, gfx.rgb(255, 225, 80), "PRESS R OR ENTER");
+            }
+        }
+    }
+}
