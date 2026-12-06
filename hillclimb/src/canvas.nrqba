@@ -1,0 +1,693 @@
+module canvas;
+
+import palette;
+
+// -----------------------------------------------------------------------------
+//  CANVAS  ·  a packed cell grid, and one flush per frame
+// -----------------------------------------------------------------------------
+//
+//  A cell is a single uint32: the glyph in the high 16 bits, the ANSI hue in the
+//  low 8. Cells stay plain integers on purpose, because no struct type may cross
+//  a module boundary in this compiler. The grid is therefore `ptr uint32`, which
+//  any module can hold and any module can draw on.
+//
+//  Two kinds of cell share that grid:
+//
+//    a character cell   glyph is a code point (text, boxes, half blocks)
+//    a dot cell         glyph is a braille pattern, U+2800 + an eight bit mask
+//
+//  A dot cell is a 2 by 4 dot matrix, so the dot layer is eight times as fine as
+//  the character grid. Everything that has to be a shape (car, wheels, hill,
+//  coins) is drawn in dots; everything that has to be read (HUD, cards) is drawn
+//  in characters.
+//
+//  Sizes are passed in, never assumed, which is what makes the same drawing code
+//  work in a 56 column window and a 200 column one.
+
+public const int CELL_SPACE = 32;
+
+//  U+2800, the base of the braille block.
+public const int BRAILLE = 10240;
+
+//  Dot bits in braille order: left column top to bottom is dots 1,2,3,7 and the
+//  right column is 4,5,6,8. Index is (dy % 4) * 2 + (dx % 2). This language has
+//  no module globals, so the table is built where it is used.
+public int function dot_bit(int index) {
+    var int[8] bits = [1, 8, 2, 16, 4, 32, 64, 128];
+    return bits[index];
+}
+
+public uint32 function cell_of(int glyph, int hue) {
+    return (glyph as uint32) * (65536 as uint32) + (hue as uint32);
+}
+
+public int function glyph_of(uint32 cell) {
+    return (cell / (65536 as uint32)) as int;
+}
+
+public int function hue_of(uint32 cell) {
+    return (cell % (256 as uint32)) as int;
+}
+
+//  The mask of a dot cell, or -1 when the cell holds a character instead.
+public int function mask_of(uint32 cell) {
+    var int glyph = glyph_of(cell);
+    if (glyph >= BRAILLE && glyph < BRAILLE + 256) {
+        return glyph - BRAILLE;
+    }
+    return 0 - 1;
+}
+
+public void function clear(borrow mut ptr uint32 grid, int stride, int h) {
+    var uint32 blank = cell_of(CELL_SPACE, palette.H_BLANK);
+    var int total = h * stride;
+    var int i = 0;
+    while (i < total) {
+        grid[i] = blank;
+        i += 1;
+    }
+}
+
+public bool function put(borrow mut ptr uint32 grid, int stride, int w, int h, int x, int y, int glyph, int hue) {
+    if (x < 0 || y < 0 || x >= w || y >= h) {
+        return false;
+    }
+    grid[y * stride + x] = cell_of(glyph, hue);
+    return true;
+}
+
+//  Write only over cells that are still empty: the sky and the distant hills can
+//  then be painted without erasing what is in front of them.
+public bool function put_if_empty(borrow mut ptr uint32 grid, int stride, int w, int h, int x, int y, int glyph, int hue) {
+    if (x < 0 || y < 0 || x >= w || y >= h) {
+        return false;
+    }
+    var uint32 cell = grid[y * stride + x];
+    //  Occupied means a character, or a dot cell that already holds a dot.
+    if (glyph_of(cell) != CELL_SPACE && mask_of(cell) != 0) {
+        return false;
+    }
+    grid[y * stride + x] = cell_of(glyph, hue);
+    return true;
+}
+
+public void function clear_rect(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1) {
+    var int y = y0;
+    while (y <= y1) {
+        var int x = x0;
+        while (x <= x1) {
+            put(grid, stride, w, h, x, y, CELL_SPACE, palette.H_BLANK);
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+//  Push everything toward the background. Used behind overlays so the live frame
+//  stays visible without competing with the card on top of it.
+public void function dim(borrow mut ptr uint32 grid, int stride, int w, int h, int amount) {
+    var int y = 0;
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            var int idx = y * stride + x;
+            var int glyph = glyph_of(grid[idx]);
+            var int hue = hue_of(grid[idx]) - amount;
+            if (hue < palette.H_BLANK) {
+                hue = palette.H_BLANK;
+            }
+            grid[idx] = cell_of(glyph, hue);
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  the dot layer
+// -----------------------------------------------------------------------------
+//
+//  Dot coordinates are absolute: x runs 0 .. w * 2 - 1, y runs 0 .. h * 4 - 1,
+//  with y growing downward. One dot is one braille pixel.
+
+//  Adding a dot to a cell saturates: a cell holds eight dots, and letting the
+//  sum pass 255 would push the glyph out of the braille block into an unrelated
+//  character, which then reads as "not a dot cell" and gets reset.
+int function with_bit(int mask, int bit) {
+    var int v = mask | bit;
+    if (v > 255) {
+        v = 255;
+    }
+    return v;
+}
+
+public void function dot(borrow mut ptr uint32 grid, int stride, int w, int h, int dx, int dy, int hue) {
+    if (dx < 0 || dy < 0 || dx >= w * 2 || dy >= h * 4) {
+        return;
+    }
+    var int cx = dx / 2;
+    var int cy = dy / 4;
+    var int idx = cy * stride + cx;
+    var int mask = mask_of(grid[idx]);
+    if (mask < 0) {
+        //  A character cell under a dot: the dot takes the cell over. Cards are
+        //  drawn after the world, so nothing readable is lost.
+        mask = 0;
+    }
+    var int bit = dot_bit((dy % 4) * 2 + (dx % 2));
+    grid[idx] = cell_of(BRAILLE + with_bit(mask, bit), hue);
+}
+
+//  A dot that only lands on cells that are still empty. Used for texture, so the
+//  details of a hill never punch holes in the car.
+public bool function dot_if_empty(borrow mut ptr uint32 grid, int stride, int w, int h, int dx, int dy, int hue) {
+    if (dx < 0 || dy < 0 || dx >= w * 2 || dy >= h * 4) {
+        return false;
+    }
+    var int cx = dx / 2;
+    var int cy = dy / 4;
+    var int idx = cy * stride + cx;
+    var int mask = mask_of(grid[idx]);
+    if (mask < 0) {
+        return false;
+    }
+    var int bit = dot_bit((dy % 4) * 2 + (dx % 2));
+    if ((mask & bit) != 0) {
+        return false;
+    }
+    grid[idx] = cell_of(BRAILLE + with_bit(mask, bit), hue);
+    return true;
+}
+
+//  Bresenham in dot space. Every shape in this game is built out of these.
+public void function dot_line(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue) {
+    var int dx = x1 - x0;
+    var int sx = 1;
+    if (dx < 0) {
+        dx = 0 - dx;
+        sx = 0 - 1;
+    }
+    var int dy = y1 - y0;
+    var int sy = 1;
+    if (dy < 0) {
+        dy = 0 - dy;
+        sy = 0 - 1;
+    }
+    var int err = dx - dy;
+    var int x = x0;
+    var int y = y0;
+    while (true) {
+        dot(grid, stride, w, h, x, y, hue);
+        if (x == x1 && y == y1) {
+            return;
+        }
+        var int e2 = err * 2;
+        if (e2 > (0 - dy)) {
+            err -= dy;
+            x += sx;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+//  Thick lines are what give the car a body instead of a wireframe: two dots of
+//  width, stepped by a dot in both axes.
+public void function dot_line_w(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue) {
+    dot_line(grid, stride, w, h, x0, y0, x1, y1, hue);
+    dot_line(grid, stride, w, h, x0, y0 + 1, x1, y1 + 1, hue);
+    dot_line(grid, stride, w, h, x0 + 1, y0, x1 + 1, y1, hue);
+}
+
+public void function dot_rect(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue) {
+    dot_line(grid, stride, w, h, x0, y0, x1, y0, hue);
+    dot_line(grid, stride, w, h, x0, y1, x1, y1, hue);
+    dot_line(grid, stride, w, h, x0, y0, x0, y1, hue);
+    dot_line(grid, stride, w, h, x1, y0, x1, y1, hue);
+}
+
+//  Fill in dots: every dot of every covered cell. Solid, and still dots.
+public void function dot_fill(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue) {
+    var int cy = y0 / 4;
+    var int last = y1 / 4;
+    while (cy <= last) {
+        var int cx = x0 / 2;
+        var int cend = x1 / 2;
+        while (cx <= cend) {
+            if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
+                grid[cy * stride + cx] = cell_of(BRAILLE + 255, hue);
+            }
+            cx += 1;
+        }
+        cy += 1;
+    }
+}
+
+//  Ordered fill: `density` picks one of five dot patterns, from a quarter to
+//  solid. Uneven by cell so a filled sky reads as texture, not as a flat wall.
+public void function dot_dither(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue, int density) {
+    var int pattern = 17;
+    if (density <= 0) {
+        pattern = 17;
+    } else if (density == 1) {
+        pattern = 51;
+    } else if (density == 2) {
+        pattern = 85;
+    } else if (density == 3) {
+        pattern = 170;
+    } else if (density == 4) {
+        pattern = 204;
+    } else {
+        pattern = 255;
+    }
+    var int cy = y0 / 4;
+    var int last = y1 / 4;
+    while (cy <= last) {
+        var int cx = x0 / 2;
+        var int cend = x1 / 2;
+        while (cx <= cend) {
+            if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
+                var int mask = pattern;
+                if (mask != 0) {
+                    grid[cy * stride + cx] = cell_of(BRAILLE + (mask & 255), hue);
+                }
+            }
+            cx += 1;
+        }
+        cy += 1;
+    }
+}
+
+public void function dot_disc(borrow mut ptr uint32 grid, int stride, int w, int h, int cx, int cy, int radius, int hue) {
+    var int dy = 0 - radius;
+    while (dy <= radius) {
+        var int span = radius * radius - dy * dy;
+        var int dx = 0;
+        //  Integer square root by stepping: radii here are single digits.
+        while ((dx + 1) * (dx + 1) <= span) {
+            dx += 1;
+        }
+        dot_line(grid, stride, w, h, cx - dx, cy + dy, cx + dx, cy + dy, hue);
+        dy += 1;
+    }
+}
+
+//  A wheel: outline plus hub, and two spokes that turn with the axle.
+public void function dot_ring(borrow mut ptr uint32 grid, int stride, int w, int h, int cx, int cy, int radius, int hue) {
+    var int i = 0;
+    var int steps = 40;
+    var double step = 6.2831853 / 40.0;
+    while (i < steps) {
+        var double a = step * (i as double);
+        var int x = cx + ((math.cos(a) * (radius as double)) as int);
+        var int y = cy + ((math.sin(a) * (radius as double)) as int);
+        dot(grid, stride, w, h, x, y, hue);
+        i += 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  characters
+// -----------------------------------------------------------------------------
+
+public int function text(borrow mut ptr uint32 grid, int stride, int w, int h, int x, int y, string s, int hue) {
+    var int i = 0;
+    var int code = s[0] as int;
+    while (code != 0) {
+        put(grid, stride, w, h, x + i, y, code, hue);
+        i += 1;
+        code = s[i] as int;
+    }
+    return x + i;
+}
+
+public int function text_width(string s) {
+    var int i = 0;
+    var int code = s[0] as int;
+    while (code != 0) {
+        i += 1;
+        code = s[i] as int;
+    }
+    return i;
+}
+
+public int function text_center(borrow mut ptr uint32 grid, int stride, int w, int h, int y, string s, int hue) {
+    var int x = (w - text_width(s)) / 2;
+    return text(grid, stride, w, h, x, y, s, hue);
+}
+
+//  Right aligned, zero padded, so a rising number never shifts its neighbours.
+public int function number(borrow mut ptr uint32 grid, int stride, int w, int h, int x, int y, int value, int width, int hue) {
+    var int mag = value;
+    if (mag < 0) {
+        mag = 0;
+    }
+    var int slot = 0;
+    while (slot < width) {
+        put(grid, stride, w, h, x + width - 1 - slot, y, 48 + (mag % 10), hue);
+        mag /= 10;
+        slot += 1;
+    }
+    return x + width;
+}
+
+public int function number_right(borrow mut ptr uint32 grid, int stride, int w, int h, int right, int y, int value, int width, int hue) {
+    return number(grid, stride, w, h, right - width + 1, y, value, width, hue);
+}
+
+public void function rule(borrow mut ptr uint32 grid, int stride, int w, int h, int y, int x0, int x1, int glyph, int hue) {
+    var int x = x0;
+    while (x <= x1) {
+        put(grid, stride, w, h, x, y, glyph, hue);
+        x += 1;
+    }
+}
+
+public void function box(borrow mut ptr uint32 grid, int stride, int w, int h, int x0, int y0, int x1, int y1, int hue) {
+    put(grid, stride, w, h, x0, y0, palette.G_TL, hue);
+    put(grid, stride, w, h, x1, y0, palette.G_TR, hue);
+    put(grid, stride, w, h, x0, y1, palette.G_BL, hue);
+    put(grid, stride, w, h, x1, y1, palette.G_BR, hue);
+    rule(grid, stride, w, h, y0, x0 + 1, x1 - 1, palette.G_H, hue);
+    rule(grid, stride, w, h, y1, x0 + 1, x1 - 1, palette.G_H, hue);
+    var int y = y0 + 1;
+    while (y < y1) {
+        put(grid, stride, w, h, x0, y, palette.G_V, hue);
+        put(grid, stride, w, h, x1, y, palette.G_V, hue);
+        y += 1;
+    }
+}
+
+//  A segmented bar: `lit` cells in the on colour, the rest in the off colour.
+public void function meter(borrow mut ptr uint32 grid, int stride, int w, int h, int x, int y, int cells, int lit, int glyph_on, int hue_on, int glyph_off, int hue_off) {
+    var int i = 0;
+    while (i < cells) {
+        if (i < lit) {
+            put(grid, stride, w, h, x + i, y, glyph_on, hue_on);
+        } else {
+            put(grid, stride, w, h, x + i, y, glyph_off, hue_off);
+        }
+        i += 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  output
+// -----------------------------------------------------------------------------
+
+int function buf_byte(borrow mut ptr byte out, int n, int value) {
+    out[n] = value as byte;
+    return n + 1;
+}
+
+int function buf_dup(borrow mut ptr byte out, int n, int a, int b) {
+    out[n] = a as byte;
+    out[n + 1] = b as byte;
+    return n + 2;
+}
+
+int function buf_tri(borrow mut ptr byte out, int n, int a, int b, int c) {
+    out[n] = a as byte;
+    out[n + 1] = b as byte;
+    out[n + 2] = c as byte;
+    return n + 3;
+}
+
+//  ESC [ 3 8 ; 5 ; N m : the 256 colour foreground selector.
+int function buf_sgr(borrow mut ptr byte out, int n, int hue) {
+    n = buf_byte(out, n, 27);
+    n = buf_byte(out, n, 91);
+    n = buf_byte(out, n, 51);
+    n = buf_byte(out, n, 56);
+    n = buf_byte(out, n, 59);
+    n = buf_byte(out, n, 53);
+    n = buf_byte(out, n, 59);
+    var int h = hue;
+    if (h < 0) {
+        h = 0;
+    }
+    if (h > 255) {
+        h = 255;
+    }
+    if (h >= 100) {
+        n = buf_byte(out, n, 49 + h / 100);
+        n = buf_byte(out, n, 48 + (h / 10) % 10);
+        n = buf_byte(out, n, 48 + h % 10);
+    } else if (h >= 10) {
+        n = buf_byte(out, n, 48 + h / 10);
+        n = buf_byte(out, n, 48 + h % 10);
+    } else {
+        n = buf_byte(out, n, 48 + h);
+    }
+    n = buf_byte(out, n, 109);
+    return n;
+}
+
+int function buf_reset(borrow mut ptr byte out, int n) {
+    n = buf_byte(out, n, 27);
+    n = buf_byte(out, n, 91);
+    n = buf_byte(out, n, 48);
+    n = buf_byte(out, n, 109);
+    return n;
+}
+
+int function buf_blanks(borrow mut ptr byte out, int n, int count) {
+    var int i = 0;
+    while (i < count) {
+        n = buf_byte(out, n, 32);
+        i += 1;
+    }
+    return n;
+}
+
+int function glyph_bytes(borrow mut ptr byte out, int n, int code) {
+    if (code < 128) {
+        return buf_byte(out, n, code);
+    }
+    if (code >= BRAILLE && code < BRAILLE + 256) {
+        var int mask = code - BRAILLE;
+        return buf_tri(out, n, 0xE2, 0xA0 + mask / 64, 0x80 + mask % 64);
+    }
+    switch (code) {
+        case palette.G_MIDDOT: {
+            return buf_dup(out, n, 0xC2, 0xB7);
+        }
+        case palette.G_BLOCK: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x88);
+        }
+        case palette.G_UPPER: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x80);
+        }
+        case palette.G_LOWER: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x84);
+        }
+        case palette.G_LIGHT: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x91);
+        }
+        case palette.G_MEDIUM: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x92);
+        }
+        case palette.G_DARK: {
+            return buf_tri(out, n, 0xE2, 0x96, 0x93);
+        }
+        case palette.G_DOT: {
+            return buf_tri(out, n, 0xE2, 0x97, 0x8F);
+        }
+        case palette.G_RING: {
+            return buf_tri(out, n, 0xE2, 0x97, 0x8B);
+        }
+        case palette.G_BULLET: {
+            return buf_tri(out, n, 0xE2, 0x80, 0xA2);
+        }
+        case palette.G_TRI_UP: {
+            return buf_tri(out, n, 0xE2, 0x96, 0xB2);
+        }
+        case palette.G_TRI_DOWN: {
+            return buf_tri(out, n, 0xE2, 0x96, 0xBC);
+        }
+        case palette.G_TRI_RIGHT: {
+            return buf_tri(out, n, 0xE2, 0x96, 0xB6);
+        }
+        case palette.G_H: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x80);
+        }
+        case palette.G_V: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x82);
+        }
+        case palette.G_DOUBLE_H: {
+            return buf_tri(out, n, 0xE2, 0x95, 0x90);
+        }
+        case palette.G_TL: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x8C);
+        }
+        case palette.G_TR: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x90);
+        }
+        case palette.G_BL: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x94);
+        }
+        case palette.G_BR: {
+            return buf_tri(out, n, 0xE2, 0x94, 0x98);
+        }
+        default: {
+            return buf_byte(out, n, 32);
+        }
+    }
+}
+
+//  One ESC to park the cursor, then a row at a time. Consecutive cells that
+//  share a hue cost nothing, and a run of blanks collapses into one colour
+//  change plus spaces, which is what keeps a full frame near 4 KB.
+public int function flush(borrow mut ptr uint32 grid, int stride, int w, int h, borrow mut ptr byte out, bool repaint) {
+    var int n = 0;
+    n = buf_byte(out, n, 27);
+    n = buf_byte(out, n, 91);
+    n = buf_byte(out, n, 72);
+    if (repaint) {
+        n = buf_byte(out, n, 27);
+        n = buf_byte(out, n, 91);
+        n = buf_byte(out, n, 50);
+        n = buf_byte(out, n, 74);
+    }
+    var int y = 0;
+    while (y < h) {
+        var int active = 0 - 1;
+        var int x = 0;
+        while (x < w) {
+            var int idx = y * stride + x;
+            var int hue = hue_of(grid[idx]);
+            var int glyph = glyph_of(grid[idx]);
+            if (hue != active) {
+                active = hue;
+                n = buf_sgr(out, n, hue);
+            }
+            if (glyph == CELL_SPACE) {
+                var int run = 1;
+                while (x + run < w && glyph_of(grid[y * stride + x + run]) == CELL_SPACE && hue_of(grid[y * stride + x + run]) == active) {
+                    run += 1;
+                }
+                n = buf_blanks(out, n, run);
+                x += run;
+            } else {
+                n = glyph_bytes(out, n, glyph);
+                x += 1;
+            }
+        }
+        n = buf_reset(out, n);
+        if (y < h - 1) {
+            n = buf_byte(out, n, 13);
+            n = buf_byte(out, n, 10);
+        }
+        y += 1;
+    }
+    return n;
+}
+
+//  The same grid as plain text: a block cell becomes its glyph, a dot cell
+//  becomes '#' when it is full and '*' when it is sparse. This is the hook that
+//  makes every screen testable without a terminal.
+public int function dump(borrow mut ptr uint32 grid, int stride, int w, int h, borrow mut ptr byte out) {
+    var int n = 0;
+    var int y = 0;
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            var uint32 cell = grid[y * stride + x];
+            var int mask = mask_of(cell);
+            if (mask == 255) {
+                n = buf_byte(out, n, 35);
+            } else if (mask >= 170) {
+                n = buf_byte(out, n, 42);
+            } else if (mask >= 85) {
+                n = buf_byte(out, n, 43);
+            } else if (mask >= 34) {
+                n = buf_byte(out, n, 58);
+            } else if (mask > 0) {
+                n = buf_byte(out, n, 46);
+            } else if (mask == 0) {
+                n = buf_byte(out, n, 39);
+            } else {
+                n = glyph_bytes(out, n, glyph_of(cell));
+            }
+            x += 1;
+        }
+        n = buf_byte(out, n, 10);
+        y += 1;
+    }
+    return n;
+}
+
+//  The dot layer at one character per dot: the only way to see the actual shapes
+//  when there is no terminal to look at. '#' is a dot, '.' is empty.
+public int function dump_dots(borrow mut ptr uint32 grid, int stride, int w, int h, borrow mut ptr byte out) {
+    var int n = 0;
+    var int dy = 0;
+    while (dy < h * 4) {
+        var int cy = dy / 4;
+        var int sub = dy % 4;
+        var int dx = 0;
+        while (dx < w * 2) {
+            var uint32 cell = grid[cy * stride + dx / 2];
+            var int mask = mask_of(cell);
+            var int on = 0;
+            if (mask > 0) {
+                on = mask & dot_bit(sub * 2 + (dx % 2));
+            }
+            if (on != 0) {
+                n = buf_byte(out, n, 35);
+            } else {
+                n = buf_byte(out, n, 46);
+            }
+            dx += 1;
+        }
+        n = buf_byte(out, n, 10);
+        dy += 1;
+    }
+    return n;
+}
+
+//  A second dump that keeps the hue of every cell, for checking that the colours
+//  land where the geometry does: two hex digits per cell, then a newline.
+public int function dump_hues(borrow mut ptr uint32 grid, int stride, int w, int h, borrow mut ptr byte out) {
+    var int n = 0;
+    var int y = 0;
+    var int[16] digits = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            var int hue = hue_of(grid[y * stride + x]);
+            n = buf_byte(out, n, digits[hue / 16]);
+            n = buf_byte(out, n, digits[hue % 16]);
+            x += 1;
+        }
+        n = buf_byte(out, n, 10);
+        y += 1;
+    }
+    return n;
+}
+
+//  The dot masks as two hex digits per cell: 00 empty, ff full, anything else the
+//  braille pattern. Character cells report 00. With this and `dump_hues`, a frame
+//  can be rebuilt pixel for pixel outside the terminal.
+public int function dump_masks(borrow mut ptr uint32 grid, int stride, int w, int h, borrow mut ptr byte out) {
+    var int n = 0;
+    var int y = 0;
+    var int[16] digits = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            var int mask = mask_of(grid[y * stride + x]);
+            if (mask < 0) {
+                mask = 0;
+            }
+            n = buf_byte(out, n, digits[mask / 16]);
+            n = buf_byte(out, n, digits[mask % 16]);
+            x += 1;
+        }
+        n = buf_byte(out, n, 10);
+        y += 1;
+    }
+    return n;
+}
