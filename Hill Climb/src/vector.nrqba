@@ -1,0 +1,783 @@
+module vector;
+
+import math;
+import canvas;
+
+// -----------------------------------------------------------------------------
+//  VECTOR  ·  smooth shapes and a stroke alphabet
+// -----------------------------------------------------------------------------
+//
+//  Everything here is drawn from coverage, not from blocks: a pixel is blended
+//  by how much of it the shape covers, so circles are round, panel corners are
+//  round and letters are continuous strokes at any size. This is what keeps the
+//  picture out of pixel-art territory.
+
+double function clamp01(double v) {
+    if (v < 0.0) {
+        return 0.0;
+    }
+    if (v > 1.0) {
+        return 1.0;
+    }
+    return v;
+}
+
+public void function blend_at(borrow mut ptr canvas.Canvas c, int x, int y, uint32 rgb, double a) {
+    if (a <= 0.0) {
+        return;
+    }
+    var double cover = a;
+    if (cover > 1.0) {
+        cover = 1.0;
+    }
+    let uint32 alpha = (cover * 255.0) as uint32;
+    if (alpha == (0 as uint32)) {
+        return;
+    }
+    let uint32 packed = (rgb & (16777215 as uint32)) | (alpha << (24 as uint32));
+    (*c).blend_pixel(x as int32, y as int32, packed);
+}
+
+void function clip_box(borrow ptr canvas.Canvas c, double x0, double y0, double x1, double y1, borrow mut ptr int out) {
+    var int ax = x0 as int;
+    var int ay = y0 as int;
+    var int bx = (x1 as int) + 1;
+    var int by = (y1 as int) + 1;
+    if (ax < 0) { ax = 0; }
+    if (ay < 0) { ay = 0; }
+    if (bx > (*c).width() as int) { bx = (*c).width() as int; }
+    if (by > (*c).height() as int) { by = (*c).height() as int; }
+    out[0] = ax;
+    out[1] = ay;
+    out[2] = bx;
+    out[3] = by;
+}
+
+public void function disc(borrow mut ptr canvas.Canvas c, double cx, double cy, double r, uint32 col) {
+    if (r <= 0.0) {
+        return;
+    }
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(c, cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0, &box[0]);
+    var int y = box[1];
+    while (y < box[3]) {
+        let double dy = (y as double) + 0.5 - cy;
+        var int x = box[0];
+        while (x < box[2]) {
+            let double dx = (x as double) + 0.5 - cx;
+            let double d = math.sqrt(dx * dx + dy * dy) - r;
+            blend_at(c, x, y, col, clamp01(0.5 - d));
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+public void function ring(borrow mut ptr canvas.Canvas c, double cx, double cy, double inner, double outer, uint32 col) {
+    if (outer <= inner) {
+        return;
+    }
+    let double mid = (inner + outer) * 0.5;
+    let double half = (outer - inner) * 0.5;
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(c, cx - outer - 1.0, cy - outer - 1.0, cx + outer + 1.0, cy + outer + 1.0, &box[0]);
+    var int y = box[1];
+    while (y < box[3]) {
+        let double dy = (y as double) + 0.5 - cy;
+        var int x = box[0];
+        while (x < box[2]) {
+            let double dx = (x as double) + 0.5 - cx;
+            let double d = math.abs(math.sqrt(dx * dx + dy * dy) - mid) - half;
+            blend_at(c, x, y, col, clamp01(0.5 - d));
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+double function sd_round_box(double px, double py, double x0, double y0, double x1, double y1, double r) {
+    let double cx = (x0 + x1) * 0.5;
+    let double cy = (y0 + y1) * 0.5;
+    var double hx = (x1 - x0) * 0.5 - r;
+    var double hy = (y1 - y0) * 0.5 - r;
+    if (hx < 0.0) { hx = 0.0; }
+    if (hy < 0.0) { hy = 0.0; }
+    let double qx = math.abs(px - cx) - hx;
+    let double qy = math.abs(py - cy) - hy;
+    var double ax = qx;
+    var double ay = qy;
+    if (ax < 0.0) { ax = 0.0; }
+    if (ay < 0.0) { ay = 0.0; }
+    var double m = qx;
+    if (qy > m) { m = qy; }
+    if (m > 0.0) { m = 0.0; }
+    return math.sqrt(ax * ax + ay * ay) + m - r;
+}
+
+public void function round_rect(borrow mut ptr canvas.Canvas c, double x, double y, double w, double h, double r, uint32 col) {
+    if (w <= 0.0 || h <= 0.0) {
+        return;
+    }
+    var double rad = r;
+    if (rad > w * 0.5) { rad = w * 0.5; }
+    if (rad > h * 0.5) { rad = h * 0.5; }
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(c, x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0, &box[0]);
+    var int py = box[1];
+    while (py < box[3]) {
+        let double fy = (py as double) + 0.5;
+        var int px = box[0];
+        while (px < box[2]) {
+            let double fx = (px as double) + 0.5;
+            let double d = sd_round_box(fx, fy, x, y, x + w, y + h, rad);
+            blend_at(c, px, py, col, clamp01(0.5 - d));
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+public void function panel_alpha(borrow mut ptr canvas.Canvas c, double x, double y, double w, double h, double r, uint32 argb) {
+    if (w <= 0.0 || h <= 0.0) {
+        return;
+    }
+    var double rad = r;
+    if (rad > w * 0.5) { rad = w * 0.5; }
+    if (rad > h * 0.5) { rad = h * 0.5; }
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(c, x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0, &box[0]);
+    var int py = box[1];
+    while (py < box[3]) {
+        let double fy = (py as double) + 0.5;
+        var int px = box[0];
+        while (px < box[2]) {
+            let double fx = (px as double) + 0.5;
+            let double d = sd_round_box(fx, fy, x, y, x + w, y + h, rad);
+            let double cover = clamp01(0.5 - d);
+            if (cover > 0.0) {
+                let uint32 a = (((((argb >> (24 as uint32)) & (255 as uint32)) as int) as double) * cover) as uint32;
+                let uint32 packed = (argb & (16777215 as uint32)) | (a << (24 as uint32));
+                (*c).blend_pixel(px as int32, py as int32, packed);
+            }
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+public void function gradient_rect(
+    borrow mut ptr canvas.Canvas c,
+    double x,
+    double y,
+    double w,
+    double h,
+    uint32 top,
+    uint32 bottom
+) {
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(c, x, y, x + w, y + h, &box[0]);
+    let int tr = ((top >> (16 as uint32)) & (255 as uint32)) as int;
+    let int tg = ((top >> (8 as uint32)) & (255 as uint32)) as int;
+    let int tb = (top & (255 as uint32)) as int;
+    let int br = ((bottom >> (16 as uint32)) & (255 as uint32)) as int;
+    let int bg = ((bottom >> (8 as uint32)) & (255 as uint32)) as int;
+    let int bb = (bottom & (255 as uint32)) as int;
+    var int py = box[1];
+    while (py < box[3]) {
+        var double t = 0.0;
+        if (h > 0.0) {
+            t = (((py as double) + 0.5) - y) / h;
+        }
+        t = clamp01(t);
+        let int r = ((tr as double) + ((br - tr) as double) * t) as int;
+        let int g = ((tg as double) + ((bg - tg) as double) * t) as int;
+        let int b = ((tb as double) + ((bb - tb) as double) * t) as int;
+        let uint32 col = paint_placeholder(r, g, b);
+        var int px = box[0];
+        while (px < box[2]) {
+            let uint32 old = (*c).get_pixel(px as int32, py as int32);
+            let uint32 a = (old >> (24 as uint32)) & (255 as uint32);
+            (*c).set_pixel(px as int32, py as int32, col | (a << (24 as uint32)));
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+uint32 function paint_placeholder(int r, int g, int b) {
+    return ((255 as uint32) << (24 as uint32)) |
+           (((r as uint32) & (255 as uint32)) << (16 as uint32)) |
+           (((g as uint32) & (255 as uint32)) << (8 as uint32)) |
+           ((b as uint32) & (255 as uint32));
+}
+
+public void function line(
+    borrow mut ptr canvas.Canvas c,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    double w,
+    uint32 col
+) {
+    if (w <= 0.0) {
+        return;
+    }
+    let double half = w * 0.5;
+    let double dx = x1 - x0;
+    let double dy = y1 - y0;
+    let double len2 = dx * dx + dy * dy;
+    var int[4] box = [0, 0, 0, 0];
+    clip_box(
+        c,
+        math.min(x0, x1) - half - 1.0,
+        math.min(y0, y1) - half - 1.0,
+        math.max(x0, x1) + half + 1.0,
+        math.max(y0, y1) + half + 1.0,
+        &box[0]
+    );
+    var int py = box[1];
+    while (py < box[3]) {
+        let double fy = (py as double) + 0.5;
+        var int px = box[0];
+        while (px < box[2]) {
+            let double fx = (px as double) + 0.5;
+            var double t = 0.0;
+            if (len2 > 0.0001) {
+                t = ((fx - x0) * dx + (fy - y0) * dy) / len2;
+                if (t < 0.0) { t = 0.0; }
+                if (t > 1.0) { t = 1.0; }
+            }
+            let double cx = x0 + dx * t;
+            let double cy = y0 + dy * t;
+            let double ex = fx - cx;
+            let double ey = fy - cy;
+            let double d = math.sqrt(ex * ex + ey * ey) - half;
+            blend_at(c, px, py, col, clamp01(0.5 - d));
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  stroke alphabet
+//
+//  Every glyph is a few polylines on a five by six grid, drawn as capsules, so
+//  the lettering stays clean and continuous at any size instead of turning into
+//  blocks. Cap height is the `size` argument, baseline the bottom.
+
+const double ADV = 6.3;
+
+void function g(
+    borrow mut ptr canvas.Canvas c,
+    double ox,
+    double oy,
+    double u,
+    double w,
+    uint32 col,
+    int ax,
+    int ay,
+    int bx,
+    int by
+) {
+    line(
+        c,
+        ox + (ax as double) * u,
+        oy + (ay as double) * u,
+        ox + (bx as double) * u,
+        oy + (by as double) * u,
+        w,
+        col
+    );
+}
+
+void function glyph(borrow mut ptr canvas.Canvas c, int ch, double ox, double oy, double u, double w, uint32 col) {
+    if (ch == 65) { // A
+        g(c, ox, oy, u, w, col, 0, 6, 0, 2);
+        g(c, ox, oy, u, w, col, 0, 2, 2, 0);
+        g(c, ox, oy, u, w, col, 2, 0, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 4, 6);
+        g(c, ox, oy, u, w, col, 0, 4, 4, 4);
+        return;
+    }
+    if (ch == 66) { // B
+        g(c, ox, oy, u, w, col, 0, 6, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 0, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 0, 6);
+        return;
+    }
+    if (ch == 67) { // C
+        g(c, ox, oy, u, w, col, 4, 1, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 5);
+        return;
+    }
+    if (ch == 68) { // D
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 0, 2, 0);
+        g(c, ox, oy, u, w, col, 2, 0, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 2, 6);
+        g(c, ox, oy, u, w, col, 2, 6, 0, 6);
+        return;
+    }
+    if (ch == 69) { // E
+        g(c, ox, oy, u, w, col, 4, 0, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 6, 4, 6);
+        g(c, ox, oy, u, w, col, 0, 3, 3, 3);
+        return;
+    }
+    if (ch == 70) { // F
+        g(c, ox, oy, u, w, col, 4, 0, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 3, 3, 3);
+        return;
+    }
+    if (ch == 71) { // G
+        g(c, ox, oy, u, w, col, 4, 1, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 4, 3);
+        g(c, ox, oy, u, w, col, 4, 3, 2, 3);
+        return;
+    }
+    if (ch == 72) { // H
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 4, 0, 4, 6);
+        g(c, ox, oy, u, w, col, 0, 3, 4, 3);
+        return;
+    }
+    if (ch == 73) { // I
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 2, 0, 2, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        return;
+    }
+    if (ch == 74) { // J
+        g(c, ox, oy, u, w, col, 4, 0, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        return;
+    }
+    if (ch == 75) { // K
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 4, 0, 0, 3);
+        g(c, ox, oy, u, w, col, 1, 3, 4, 6);
+        return;
+    }
+    if (ch == 76) { // L
+        g(c, ox, oy, u, w, col, 0, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 6, 4, 6);
+        return;
+    }
+    if (ch == 77) { // M
+        g(c, ox, oy, u, w, col, 0, 6, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 4, 0);
+        g(c, ox, oy, u, w, col, 4, 0, 4, 6);
+        return;
+    }
+    if (ch == 78) { // N
+        g(c, ox, oy, u, w, col, 0, 6, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 4, 6);
+        g(c, ox, oy, u, w, col, 4, 6, 4, 0);
+        return;
+    }
+    if (ch == 79) { // O
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        return;
+    }
+    if (ch == 80) { // P
+        g(c, ox, oy, u, w, col, 0, 6, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 0, 3);
+        return;
+    }
+    if (ch == 81) { // Q
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        g(c, ox, oy, u, w, col, 2, 4, 4, 6);
+        return;
+    }
+    if (ch == 82) { // R
+        g(c, ox, oy, u, w, col, 0, 6, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 0, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 4, 6);
+        return;
+    }
+    if (ch == 83) { // S
+        g(c, ox, oy, u, w, col, 4, 1, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 0, 2);
+        g(c, ox, oy, u, w, col, 0, 2, 1, 3);
+        g(c, ox, oy, u, w, col, 1, 3, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        return;
+    }
+    if (ch == 84) { // T
+        g(c, ox, oy, u, w, col, 0, 0, 4, 0);
+        g(c, ox, oy, u, w, col, 2, 0, 2, 6);
+        return;
+    }
+    if (ch == 85) { // U
+        g(c, ox, oy, u, w, col, 0, 0, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 4, 0);
+        return;
+    }
+    if (ch == 86) { // V
+        g(c, ox, oy, u, w, col, 0, 0, 2, 6);
+        g(c, ox, oy, u, w, col, 2, 6, 4, 0);
+        return;
+    }
+    if (ch == 87) { // W
+        g(c, ox, oy, u, w, col, 0, 0, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 0);
+        return;
+    }
+    if (ch == 88) { // X
+        g(c, ox, oy, u, w, col, 0, 0, 4, 6);
+        g(c, ox, oy, u, w, col, 4, 0, 0, 6);
+        return;
+    }
+    if (ch == 89) { // Y
+        g(c, ox, oy, u, w, col, 0, 0, 2, 3);
+        g(c, ox, oy, u, w, col, 4, 0, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 2, 6);
+        return;
+    }
+    if (ch == 90) { // Z
+        g(c, ox, oy, u, w, col, 0, 0, 4, 0);
+        g(c, ox, oy, u, w, col, 4, 0, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 6, 4, 6);
+        return;
+    }
+    if (ch == 48) { // 0
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        return;
+    }
+    if (ch == 49) { // 1
+        g(c, ox, oy, u, w, col, 1, 1, 2, 0);
+        g(c, ox, oy, u, w, col, 2, 0, 2, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        return;
+    }
+    if (ch == 50) { // 2
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 0, 6);
+        g(c, ox, oy, u, w, col, 0, 6, 4, 6);
+        return;
+    }
+    if (ch == 51) { // 3
+        g(c, ox, oy, u, w, col, 0, 0, 4, 0);
+        g(c, ox, oy, u, w, col, 4, 0, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        return;
+    }
+    if (ch == 52) { // 4
+        g(c, ox, oy, u, w, col, 3, 6, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 0, 4);
+        g(c, ox, oy, u, w, col, 0, 4, 4, 4);
+        return;
+    }
+    if (ch == 53) { // 5
+        g(c, ox, oy, u, w, col, 4, 0, 0, 0);
+        g(c, ox, oy, u, w, col, 0, 0, 0, 3);
+        g(c, ox, oy, u, w, col, 0, 3, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 5);
+        return;
+    }
+    if (ch == 54) { // 6
+        g(c, ox, oy, u, w, col, 4, 1, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 0, 5);
+        g(c, ox, oy, u, w, col, 0, 5, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 0, 3);
+        return;
+    }
+    if (ch == 55) { // 7
+        g(c, ox, oy, u, w, col, 0, 0, 4, 0);
+        g(c, ox, oy, u, w, col, 4, 0, 1, 6);
+        return;
+    }
+    if (ch == 56) { // 8
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 1, 3);
+        g(c, ox, oy, u, w, col, 1, 3, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 3, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 4, 4);
+        g(c, ox, oy, u, w, col, 4, 4, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 0, 4);
+        g(c, ox, oy, u, w, col, 0, 4, 1, 3);
+        return;
+    }
+    if (ch == 57) { // 9
+        g(c, ox, oy, u, w, col, 0, 5, 1, 6);
+        g(c, ox, oy, u, w, col, 1, 6, 3, 6);
+        g(c, ox, oy, u, w, col, 3, 6, 4, 5);
+        g(c, ox, oy, u, w, col, 4, 5, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 0, 1);
+        g(c, ox, oy, u, w, col, 0, 1, 0, 2);
+        g(c, ox, oy, u, w, col, 0, 2, 1, 3);
+        g(c, ox, oy, u, w, col, 1, 3, 4, 3);
+        return;
+    }
+    if (ch == 45) { // -
+        g(c, ox, oy, u, w, col, 0, 3, 4, 3);
+        return;
+    }
+    if (ch == 46) { // .
+        g(c, ox, oy, u, w, col, 2, 5, 2, 6);
+        return;
+    }
+    if (ch == 44) { // ,
+        g(c, ox, oy, u, w, col, 2, 5, 2, 6);
+        g(c, ox, oy, u, w, col, 2, 6, 2, 7);
+        return;
+    }
+    if (ch == 58) { // :
+        g(c, ox, oy, u, w, col, 2, 1, 2, 2);
+        g(c, ox, oy, u, w, col, 2, 4, 2, 5);
+        return;
+    }
+    if (ch == 47) { // /
+        g(c, ox, oy, u, w, col, 0, 6, 4, 0);
+        return;
+    }
+    if (ch == 33) { // !
+        g(c, ox, oy, u, w, col, 2, 0, 2, 4);
+        g(c, ox, oy, u, w, col, 2, 5, 2, 6);
+        return;
+    }
+    if (ch == 63) { // ?
+        g(c, ox, oy, u, w, col, 0, 1, 1, 0);
+        g(c, ox, oy, u, w, col, 1, 0, 3, 0);
+        g(c, ox, oy, u, w, col, 3, 0, 4, 1);
+        g(c, ox, oy, u, w, col, 4, 1, 4, 2);
+        g(c, ox, oy, u, w, col, 4, 2, 2, 3);
+        g(c, ox, oy, u, w, col, 2, 3, 2, 4);
+        g(c, ox, oy, u, w, col, 2, 5, 2, 6);
+        return;
+    }
+    if (ch == 40) { // (
+        g(c, ox, oy, u, w, col, 3, 0, 1, 2);
+        g(c, ox, oy, u, w, col, 1, 2, 1, 4);
+        g(c, ox, oy, u, w, col, 1, 4, 3, 6);
+        return;
+    }
+    if (ch == 41) { // )
+        g(c, ox, oy, u, w, col, 1, 0, 3, 2);
+        g(c, ox, oy, u, w, col, 3, 2, 3, 4);
+        g(c, ox, oy, u, w, col, 3, 4, 1, 6);
+        return;
+    }
+    if (ch == 43) { // +
+        g(c, ox, oy, u, w, col, 0, 3, 4, 3);
+        g(c, ox, oy, u, w, col, 2, 1, 2, 5);
+        return;
+    }
+    if (ch == 39) { // '
+        g(c, ox, oy, u, w, col, 2, 0, 2, 1);
+        return;
+    }
+    if (ch == 62) { // >
+        g(c, ox, oy, u, w, col, 1, 1, 3, 3);
+        g(c, ox, oy, u, w, col, 3, 3, 1, 5);
+        return;
+    }
+    if (ch == 60) { // <
+        g(c, ox, oy, u, w, col, 3, 1, 1, 3);
+        g(c, ox, oy, u, w, col, 1, 3, 3, 5);
+        return;
+    }
+    if (ch == 61) { // =
+        g(c, ox, oy, u, w, col, 0, 2, 4, 2);
+        g(c, ox, oy, u, w, col, 0, 4, 4, 4);
+        return;
+    }
+}
+
+double function gap(string s) {
+    let int n = text.code_point_count(s);
+    if (n <= 0) {
+        return 0.0;
+    }
+    return 0.0;
+}
+
+public double function text_width(string s, double size) {
+    let int n = text.code_point_count(s);
+    if (n <= 0) {
+        return 0.0;
+    }
+    let double u = size / 6.0;
+    var double w = 0.0;
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        if (ch == 32) {
+            w += 4.0 * u;
+        } else {
+            w += ADV * u;
+        }
+        i += 1;
+    }
+    return w - 1.3 * u;
+}
+
+public void function text(borrow mut ptr canvas.Canvas c, double x, double y, double size, uint32 col, string s) {
+    let double u = size / 6.0;
+    var double weight = size * 0.11;
+    if (weight < 1.1) {
+        weight = 1.1;
+    }
+    let int n = text.code_point_count(s);
+    var double cx = x;
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        if (ch == 32) {
+            cx += 4.0 * u;
+        } else {
+            glyph(c, ch, cx, y, u, weight, col);
+            cx += ADV * u;
+        }
+        i += 1;
+    }
+}
+
+public void function text_centered(borrow mut ptr canvas.Canvas c, double cx, double y, double size, uint32 col, string s) {
+    let double w = text_width(s, size);
+    text(c, cx - w * 0.5, y, size, col, s);
+}
+
+public void function text_right(borrow mut ptr canvas.Canvas c, double right, double y, double size, uint32 col, string s) {
+    let double w = text_width(s, size);
+    text(c, right - w, y, size, col, s);
+}
+
+public int function digits_of(int value) {
+    var int v = value;
+    if (v <= 0) {
+        return 1;
+    }
+    var int n = 0;
+    while (v > 0) {
+        v = v / 10;
+        n += 1;
+    }
+    return n;
+}
+
+public double function number_width(int value, double size) {
+    let double u = size / 6.0;
+    return (digits_of(value) as double) * ADV * u - 1.3 * u;
+}
+
+public void function number(borrow mut ptr canvas.Canvas c, double x, double y, double size, uint32 col, int value) {
+    let double u = size / 6.0;
+    var int digits = digits_of(value);
+    var int v = value;
+    if (v < 0) {
+        v = 0;
+    }
+    var int i = digits - 1;
+    while (i >= 0) {
+        let int d = v % 10;
+        v = v / 10;
+        glyph(c, 48 + d, x + (i as double) * ADV * u, y, u, size * 0.11, col);
+        i -= 1;
+    }
+}
+
+public void function number_centered(borrow mut ptr canvas.Canvas c, double cx, double y, double size, uint32 col, int value) {
+    let double w = number_width(value, size);
+    number(c, cx - w * 0.5, y, size, col, value);
+}
+
+public void function number_tenths(borrow mut ptr canvas.Canvas c, double x, double y, double size, uint32 col, int tenths) {
+    let double u = size / 6.0;
+    let int whole = tenths / 10;
+    let int part = tenths % 10;
+    let double w1 = number_width(whole, size);
+    number(c, x, y, size, col, whole);
+    let double dot_x = x + w1 + 0.6 * u;
+    glyph(c, 46, dot_x, y, u, size * 0.11, col);
+    glyph(c, 48 + part, dot_x + 1.5 * u, y, u, size * 0.11, col);
+}

@@ -1,0 +1,319 @@
+module db;
+
+import file;
+import fs;
+import list;
+import string;
+import result;
+
+public const string DB_PATH = "sandhawk.db";
+const int MAX_RUNS = 200;
+
+struct Run {
+    int score;
+    int wave;
+    int kills;
+    int shots;
+    int hits;
+    int bombs;
+    int seconds;
+    int combo;
+    int difficulty;
+}
+
+Run function parse_run(string line) {
+    var Run r = Run {
+        score: 0, wave: 0, kills: 0, shots: 0, hits: 0,
+        bombs: 0, seconds: 0, combo: 0, difficulty: 0
+    };
+    let int n = text.code_point_count(line);
+    var int field = 0;
+    var int value = 0;
+    var bool negative = false;
+    var int i = 0;
+    while (i <= n) {
+        var bool sep = false;
+        var int ch = 0;
+        if (i < n) {
+            ch = text.code_point_at(line, i);
+            if (ch == 124) { sep = true; }
+        } else {
+            sep = true;
+        }
+        if (sep) {
+            var int v = value;
+            if (negative) { v = 0 - v; }
+            if (field == 0) { r.score = v; }
+            else if (field == 1) { r.wave = v; }
+            else if (field == 2) { r.kills = v; }
+            else if (field == 3) { r.shots = v; }
+            else if (field == 4) { r.hits = v; }
+            else if (field == 5) { r.bombs = v; }
+            else if (field == 6) { r.seconds = v; }
+            else if (field == 7) { r.combo = v; }
+            else if (field == 8) { r.difficulty = v; }
+            field = field + 1;
+            value = 0;
+            negative = false;
+        } else if (ch == 45) {
+            negative = true;
+        } else if (ch >= 48 && ch <= 57) {
+            value = value * 10 + (ch - 48);
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+void function sort_runs(borrow mut ptr list.List<Run> runs) {
+    let int n = list.list_len<Run>(runs);
+    var int i = 1;
+    while (i < n) {
+        let Run key = list.list_get<Run>(runs, i);
+        var int j = i - 1;
+        while (j >= 0) {
+            let Run prev = list.list_get<Run>(runs, j);
+            if (prev.score >= key.score) { break; }
+            list.list_set<Run>(runs, j + 1, prev);
+            j = j - 1;
+        }
+        list.list_set<Run>(runs, j + 1, key);
+        i = i + 1;
+    }
+}
+
+void function push_int(borrow mut ptr list.List<uint8> buf, int value) {
+    var int v = value;
+    if (v < 0) {
+        list.list_push<uint8>(buf, 45 as uint8);
+        v = 0 - v;
+    }
+    if (v == 0) {
+        list.list_push<uint8>(buf, 48 as uint8);
+        return;
+    }
+    var list.List<uint8> rev = list.list_new<uint8>(12);
+    while (v > 0) {
+        list.list_push<uint8>(&rev, (48 + (v % 10)) as uint8);
+        v = v / 10;
+    }
+    var int i = list.list_len<uint8>(&rev) - 1;
+    while (i >= 0) {
+        list.list_push<uint8>(buf, list.list_get<uint8>(&rev, i));
+        i = i - 1;
+    }
+}
+
+void function push_sep(borrow mut ptr list.List<uint8> buf) {
+    list.list_push<uint8>(buf, 124 as uint8);
+}
+
+void function push_line(borrow mut ptr list.List<uint8> buf) {
+    list.list_push<uint8>(buf, 10 as uint8);
+}
+
+// Persistent log of every sortie: score, wave, kills, rounds, hits, bombs,
+// seconds, best combo and difficulty, newest result sorted into place.
+public class ScoreBook {
+    private list.List<Run> runs;
+    private string path;
+
+    public static function open() -> ScoreBook {
+        return ScoreBook.open_at(DB_PATH);
+    }
+
+    public static function open_at(string location) -> ScoreBook {
+        var list.List<Run> runs = list.list_new<Run>(16);
+        if (file.exists(location)) {
+            let string raw = file.read_text(location);
+            var list.List<string_owned> lines = string.split(raw, "\n");
+            var int i = 0;
+            let int line_count = list.list_len<string_owned>(&lines);
+            while (i < line_count) {
+                let string line = string.at(&lines, i);
+                if (text.code_point_count(line) > 4) {
+                    list.list_push<Run>(&runs, parse_run(line));
+                }
+                i = i + 1;
+            }
+        }
+        sort_runs(&runs);
+        var list.List<Run> trimmed = list.list_new<Run>(16);
+        var int k = 0;
+        while (k < list.list_len<Run>(&runs) && k < MAX_RUNS) {
+            list.list_push<Run>(&trimmed, list.list_get<Run>(&runs, k));
+            k = k + 1;
+        }
+        return ScoreBook { runs: trimmed, path: location };
+    }
+
+    public function count() -> int {
+        return list.list_len<Run>(&self.runs);
+    }
+
+    public function is_empty() -> bool {
+        return list.list_len<Run>(&self.runs) == 0;
+    }
+
+    public function score_at(int i) -> int { return list.list_get<Run>(&self.runs, i).score; }
+    public function wave_at(int i) -> int { return list.list_get<Run>(&self.runs, i).wave; }
+    public function kills_at(int i) -> int { return list.list_get<Run>(&self.runs, i).kills; }
+    public function shots_at(int i) -> int { return list.list_get<Run>(&self.runs, i).shots; }
+    public function hits_at(int i) -> int { return list.list_get<Run>(&self.runs, i).hits; }
+    public function bombs_at(int i) -> int { return list.list_get<Run>(&self.runs, i).bombs; }
+    public function seconds_at(int i) -> int { return list.list_get<Run>(&self.runs, i).seconds; }
+    public function combo_at(int i) -> int { return list.list_get<Run>(&self.runs, i).combo; }
+    public function difficulty_at(int i) -> int { return list.list_get<Run>(&self.runs, i).difficulty; }
+
+    public function best_score() -> int {
+        if (list.list_len<Run>(&self.runs) == 0) { return 0; }
+        return list.list_get<Run>(&self.runs, 0).score;
+    }
+
+    public function best_wave() -> int {
+        var int best = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            let int w = list.list_get<Run>(&self.runs, i).wave;
+            if (w > best) { best = w; }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    public function total_sorties() -> int {
+        return list.list_len<Run>(&self.runs);
+    }
+
+    public function total_kills() -> int {
+        var int total = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            total = total + list.list_get<Run>(&self.runs, i).kills;
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public function total_shots() -> int {
+        var int total = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            total = total + list.list_get<Run>(&self.runs, i).shots;
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public function total_hits() -> int {
+        var int total = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            total = total + list.list_get<Run>(&self.runs, i).hits;
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public function total_seconds() -> int {
+        var int total = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            total = total + list.list_get<Run>(&self.runs, i).seconds;
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public function best_combo() -> int {
+        var int best = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            let int c = list.list_get<Run>(&self.runs, i).combo;
+            if (c > best) { best = c; }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    // 1-based rank this score would take, counting only strictly better runs.
+    public function rank_for(int score) -> int {
+        var int rank = 1;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            if (list.list_get<Run>(&self.runs, i).score > score) {
+                rank = rank + 1;
+            }
+            i = i + 1;
+        }
+        return rank;
+    }
+
+    public function add_run(
+        int score, int wave, int kills, int shots, int hits,
+        int bombs, int seconds, int combo, int difficulty
+    ) -> int {
+        let int rank = self.rank_for(score);
+        list.list_push<Run>(&self.runs, Run {
+            score: score,
+            wave: wave,
+            kills: kills,
+            shots: shots,
+            hits: hits,
+            bombs: bombs,
+            seconds: seconds,
+            combo: combo,
+            difficulty: difficulty
+        });
+        sort_runs(&self.runs);
+        if (list.list_len<Run>(&self.runs) > MAX_RUNS) {
+            var list.List<Run> trimmed = list.list_new<Run>(16);
+            var int k = 0;
+            while (k < MAX_RUNS) {
+                list.list_push<Run>(&trimmed, list.list_get<Run>(&self.runs, k));
+                k = k + 1;
+            }
+            self.runs = trimmed;
+        }
+        self.save();
+        return rank;
+    }
+
+    public function save() -> void {
+        var list.List<uint8> buf = list.list_new<uint8>(64);
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            let Run r = list.list_get<Run>(&self.runs, i);
+            push_int(&buf, r.score);
+            push_sep(&buf);
+            push_int(&buf, r.wave);
+            push_sep(&buf);
+            push_int(&buf, r.kills);
+            push_sep(&buf);
+            push_int(&buf, r.shots);
+            push_sep(&buf);
+            push_int(&buf, r.hits);
+            push_sep(&buf);
+            push_int(&buf, r.bombs);
+            push_sep(&buf);
+            push_int(&buf, r.seconds);
+            push_sep(&buf);
+            push_int(&buf, r.combo);
+            push_sep(&buf);
+            push_int(&buf, r.difficulty);
+            push_line(&buf);
+            i = i + 1;
+        }
+        let result.Result<int, int> written = fs.write_bytes(self.path, &buf);
+        let int ignored = match written {
+            Result.Ok(int bytes) => bytes,
+            Result.Err(int code) => 0 - code
+        };
+    }
+
+    public function wipe() -> void {
+        var list.List<Run> fresh = list.list_new<Run>(8);
+        self.runs = fresh;
+        self.save();
+    }
+}

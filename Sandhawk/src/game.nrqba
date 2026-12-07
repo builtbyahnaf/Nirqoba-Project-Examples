@@ -1,0 +1,2140 @@
+module game;
+
+import canvas;
+import palette;
+import font;
+import math;
+import random;
+import list;
+import gfx;
+import ui;
+import art;
+import sfx;
+
+public const int STATE_FLYING = 0;
+public const int STATE_DYING = 1;
+public const int STATE_OVER = 2;
+
+public const int KIND_SCOUT = 0;
+public const int KIND_ACE = 1;
+public const int KIND_BOMBER = 2;
+public const int KIND_BALLOON = 3;
+public const int KIND_FLAK = 4;
+
+const int VIEW_W = 960;
+const int VIEW_H = 516;
+const int HUD_Y = 516;
+
+const int MAX_BULLETS = 150;
+const int MAX_SHOTS = 140;
+const int MAX_ENEMIES = 22;
+const int MAX_PICKUPS = 10;
+const int MAX_PARTICLES = 220;
+const int MAX_RINGS = 22;
+const int MAX_FLOATERS = 18;
+
+struct Bullet {
+    bool active;
+    double x;
+    double y;
+    double vx;
+    double vy;
+    double life;
+}
+
+struct Shot {
+    bool active;
+    double x;
+    double y;
+    double vx;
+    double vy;
+    double life;
+    double gravity;
+    int kind;
+}
+
+struct Enemy {
+    bool active;
+    int kind;
+    double x;
+    double y;
+    double base_y;
+    double vx;
+    double vy;
+    double hp;
+    double max_hp;
+    double fire_timer;
+    double fire_cd;
+    double wob_amp;
+    double wob_phase;
+    double anim;
+    double hit_flash;
+    double drop_timer;
+    double smoke_timer;
+    int score_value;
+}
+
+struct Pickup {
+    bool active;
+    int kind;
+    double x;
+    double y;
+    double vy;
+    double bob;
+    double life;
+}
+
+struct Particle {
+    bool active;
+    int kind;
+    double x;
+    double y;
+    double vx;
+    double vy;
+    double life;
+    double max_life;
+    double size;
+    double gravity;
+    double drag;
+    int r;
+    int g;
+    int b;
+}
+
+struct Ring {
+    bool active;
+    double x;
+    double y;
+    double radius;
+    double max_radius;
+    double life;
+    double max_life;
+    double thickness;
+    int r;
+    int g;
+    int b;
+}
+
+struct Floater {
+    bool active;
+    double x;
+    double y;
+    double vy;
+    double life;
+    double max_life;
+    int value;
+    int kind;
+}
+
+double function approach(double value, double target, double step) {
+    if (value < target) {
+        let double moved = value + step;
+        if (moved > target) { return target; }
+        return moved;
+    }
+    let double moved = value - step;
+    if (moved < target) { return target; }
+    return moved;
+}
+
+double function clampd(double v, double lo, double hi) {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+public class Game {
+    public int state;
+    public bool run_over;
+    public int difficulty;
+    public int score;
+    public int display_score;
+    public int wave;
+    public int wave_remaining;
+    public double wave_timer;
+    public double spawn_timer;
+    public double run_seconds;
+    public int run_seconds_i;
+    public int kills;
+    public int shots_fired;
+    public int shots_hit;
+    public int max_combo;
+    public int combo;
+    public double combo_timer;
+    public int bombs_used;
+    public int damage_taken;
+    public int star_timer_i;
+    public int best_score_hint;
+
+    // player
+    public double px;
+    public double py;
+    public double pvx;
+    public double pvy;
+    public double hp;
+    public double max_hp;
+    public double heat;
+    public bool overheated;
+    public double overheat_timer;
+    public double fire_cd;
+    public double muzzle_timer;
+    public double invuln;
+    public double roll_timer;
+    public double roll_cd;
+    public int bombs;
+    public int max_bombs;
+    public int shield;
+    public double star_timer;
+    public double prop_phase;
+    public double engine_phase;
+    public double player_hit_flash;
+
+    // world
+    public double scroll;
+    public double time;
+    public double speed;
+    public double shake_timer;
+    public double shake_mag;
+    public double flash;
+    public double vignette;
+    public double banner_timer;
+    public double banner_max;
+    public int banner_kind;
+    public double die_timer;
+    public double boss_dead_timer;
+    public bool boss_active;
+    public bool boss_pending;
+    public int boss_wave;
+    public double boss_hp;
+    public double boss_max_hp;
+    public double boss_x;
+    public double boss_y;
+    public double boss_anim;
+    public double boss_gun_a;
+    public double boss_gun_b;
+    public double boss_bomb_timer;
+    public double boss_hit_flash;
+    public double boss_smoke;
+
+    public list.List<Bullet> bullets;
+    public list.List<Shot> shots;
+    public list.List<Enemy> enemies;
+    public list.List<Pickup> pickups;
+    public list.List<Particle> particles;
+    public list.List<Ring> rings;
+    public list.List<Floater> floaters;
+    public random.Rng rng;
+
+    private canvas.Canvas player_level;
+    private canvas.Canvas player_climb;
+    private canvas.Canvas player_dive;
+    private canvas.Canvas scout_sprite;
+    private canvas.Canvas ace_sprite;
+    private canvas.Canvas bomber_sprite;
+    private canvas.Canvas shadow_sprite;
+    private canvas.Canvas puff_sprite;
+
+    public static function create(int chosen_difficulty, uint64 seed) -> Game {
+        var list.List<Bullet> bullets = list.list_new<Bullet>(16);
+        var int i = 0;
+        while (i < MAX_BULLETS) {
+            list.list_push<Bullet>(&bullets, Bullet { active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0 });
+            i = i + 1;
+        }
+        var list.List<Shot> shots = list.list_new<Shot>(16);
+        i = 0;
+        while (i < MAX_SHOTS) {
+            list.list_push<Shot>(&shots, Shot { active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, gravity: 0.0, kind: 0 });
+            i = i + 1;
+        }
+        var list.List<Enemy> enemies = list.list_new<Enemy>(8);
+        i = 0;
+        while (i < MAX_ENEMIES) {
+            list.list_push<Enemy>(&enemies, Enemy {
+                active: false, kind: 0, x: 0.0, y: 0.0, base_y: 0.0, vx: 0.0, vy: 0.0,
+                hp: 1.0, max_hp: 1.0, fire_timer: 0.0, fire_cd: 1.0, wob_amp: 0.0,
+                wob_phase: 0.0, anim: 0.0, hit_flash: 0.0, drop_timer: 0.0, smoke_timer: 0.0,
+                score_value: 0
+            });
+            i = i + 1;
+        }
+        var list.List<Pickup> pickups = list.list_new<Pickup>(8);
+        i = 0;
+        while (i < MAX_PICKUPS) {
+            list.list_push<Pickup>(&pickups, Pickup { active: false, kind: 0, x: 0.0, y: 0.0, vy: 0.0, bob: 0.0, life: 0.0 });
+            i = i + 1;
+        }
+        var list.List<Particle> particles = list.list_new<Particle>(32);
+        i = 0;
+        while (i < MAX_PARTICLES) {
+            list.list_push<Particle>(&particles, Particle {
+                active: false, kind: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0,
+                life: 0.0, max_life: 1.0, size: 2.0, gravity: 0.0, drag: 0.0,
+                r: 255, g: 255, b: 255
+            });
+            i = i + 1;
+        }
+        var list.List<Ring> rings = list.list_new<Ring>(8);
+        i = 0;
+        while (i < MAX_RINGS) {
+            list.list_push<Ring>(&rings, Ring {
+                active: false, x: 0.0, y: 0.0, radius: 1.0, max_radius: 10.0,
+                life: 0.0, max_life: 1.0, thickness: 2.0, r: 255, g: 255, b: 255
+            });
+            i = i + 1;
+        }
+        var list.List<Floater> floaters = list.list_new<Floater>(8);
+        i = 0;
+        while (i < MAX_FLOATERS) {
+            list.list_push<Floater>(&floaters, Floater {
+                active: false, x: 0.0, y: 0.0, vy: 0.0, life: 0.0, max_life: 1.0, value: 0, kind: 0
+            });
+            i = i + 1;
+        }
+
+        return Game {
+            state: STATE_FLYING,
+            run_over: false,
+            difficulty: chosen_difficulty,
+            score: 0,
+            display_score: 0,
+            wave: 0,
+            wave_remaining: 0,
+            wave_timer: 0.0,
+            spawn_timer: 0.0,
+            run_seconds: 0.0,
+            run_seconds_i: 0,
+            kills: 0,
+            shots_fired: 0,
+            shots_hit: 0,
+            max_combo: 0,
+            combo: 0,
+            combo_timer: 0.0,
+            bombs_used: 0,
+            damage_taken: 0,
+            star_timer_i: 0,
+            best_score_hint: 0,
+            px: 210.0,
+            py: 280.0,
+            pvx: 0.0,
+            pvy: 0.0,
+            hp: 110.0,
+            max_hp: 110.0,
+            heat: 0.0,
+            overheated: false,
+            overheat_timer: 0.0,
+            fire_cd: 0.0,
+            muzzle_timer: 0.0,
+            invuln: 1.6,
+            roll_timer: 0.0,
+            roll_cd: 0.0,
+            bombs: 3,
+            max_bombs: 3,
+            shield: 0,
+            star_timer: 0.0,
+            prop_phase: 0.0,
+            engine_phase: 0.0,
+            player_hit_flash: 0.0,
+            scroll: 0.0,
+            time: 0.0,
+            speed: 112.0,
+            shake_timer: 0.0,
+            shake_mag: 0.0,
+            flash: 0.0,
+            vignette: 0.0,
+            banner_timer: 0.0,
+            banner_max: 1.0,
+            banner_kind: 0,
+            die_timer: 0.0,
+            boss_dead_timer: 0.0,
+            boss_active: false,
+            boss_pending: false,
+            boss_wave: 0,
+            boss_hp: 0.0,
+            boss_max_hp: 1.0,
+            boss_x: 1200.0,
+            boss_y: 280.0,
+            boss_anim: 0.0,
+            boss_gun_a: 0.0,
+            boss_gun_b: 0.0,
+            boss_bomb_timer: 0.0,
+            boss_hit_flash: 0.0,
+            boss_smoke: 0.0,
+            bullets: bullets,
+            shots: shots,
+            enemies: enemies,
+            pickups: pickups,
+            particles: particles,
+            rings: rings,
+            floaters: floaters,
+            rng: random.Rng.new(seed),
+            player_level: art.bake_player_level(),
+            player_climb: art.bake_player_climb(),
+            player_dive: art.bake_player_dive(),
+            scout_sprite: art.bake_scout(),
+            ace_sprite: art.bake_ace(),
+            bomber_sprite: art.bake_bomber(),
+            shadow_sprite: gfx.bake_shadow(120, 26),
+            puff_sprite: gfx.bake_shadow(48, 48)
+        };
+    }
+
+    public function difficulty_label() -> string {
+        if (self.difficulty == 0) { return "CADET"; }
+        if (self.difficulty == 2) { return "VETERAN"; }
+        return "ACE";
+    }
+
+    private function score_scale() -> int {
+        if (self.difficulty == 2) { return 150; }
+        return 100;
+    }
+
+    private function damage_scale() -> double {
+        if (self.difficulty == 0) { return 0.72; }
+        if (self.difficulty == 2) { return 1.22; }
+        return 1.0;
+    }
+
+    public function combo_mult() -> int {
+        var int m = 1 + self.combo / 6;
+        if (m > 8) { m = 8; }
+        if (self.star_timer > 0.0) { m = m * 2; }
+        if (m > 16) { m = 16; }
+        return m;
+    }
+
+    public function start_run() -> void {
+        self.state = STATE_FLYING;
+        self.run_over = false;
+        self.score = 0;
+        self.display_score = 0;
+        self.wave = 0;
+        self.wave_remaining = 0;
+        self.wave_timer = 0.0;
+        self.spawn_timer = 0.0;
+        self.run_seconds = 0.0;
+        self.run_seconds_i = 0;
+        self.kills = 0;
+        self.shots_fired = 0;
+        self.shots_hit = 0;
+        self.max_combo = 0;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        self.bombs_used = 0;
+        self.damage_taken = 0;
+        self.star_timer = 0.0;
+        self.star_timer_i = 0;
+        self.px = 210.0;
+        self.py = 280.0;
+        self.pvx = 0.0;
+        self.pvy = 0.0;
+        if (self.difficulty == 0) {
+            self.max_hp = 140.0;
+            self.max_bombs = 4;
+        } else if (self.difficulty == 2) {
+            self.max_hp = 90.0;
+            self.max_bombs = 2;
+        } else {
+            self.max_hp = 110.0;
+            self.max_bombs = 3;
+        }
+        self.hp = self.max_hp;
+        self.heat = 0.0;
+        self.overheated = false;
+        self.overheat_timer = 0.0;
+        self.fire_cd = 0.0;
+        self.muzzle_timer = 0.0;
+        self.invuln = 1.8;
+        self.roll_timer = 0.0;
+        self.roll_cd = 0.0;
+        self.bombs = self.max_bombs;
+        self.shield = 0;
+        self.scroll = 0.0;
+        self.time = 0.0;
+        self.shake_timer = 0.0;
+        self.shake_mag = 0.0;
+        self.flash = 0.0;
+        self.vignette = 0.0;
+        self.die_timer = 0.0;
+        self.boss_dead_timer = 0.0;
+        self.boss_active = false;
+        self.boss_pending = false;
+        self.boss_hp = 0.0;
+        self.boss_x = 1200.0;
+        self.boss_y = 280.0;
+        self.boss_anim = 0.0;
+        self.boss_gun_a = 2.0;
+        self.boss_gun_b = 3.0;
+        self.boss_hit_flash = 0.0;
+        var int i = 0;
+        while (i < MAX_BULLETS) {
+            let Bullet b = list.list_get<Bullet>(&self.bullets, i);
+            if (b.active) {
+                list.list_set<Bullet>(&self.bullets, i, Bullet { active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0 });
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_SHOTS) {
+            let Shot s = list.list_get<Shot>(&self.shots, i);
+            if (s.active) {
+                list.list_set<Shot>(&self.shots, i, Shot { active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, gravity: 0.0, kind: 0 });
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_ENEMIES) {
+            let Enemy e = list.list_get<Enemy>(&self.enemies, i);
+            if (e.active) {
+                self.deactivate_enemy(i);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_PICKUPS) {
+            let Pickup p = list.list_get<Pickup>(&self.pickups, i);
+            if (p.active) {
+                list.list_set<Pickup>(&self.pickups, i, Pickup { active: false, kind: 0, x: 0.0, y: 0.0, vy: 0.0, bob: 0.0, life: 0.0 });
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_PARTICLES) {
+            let p = list.list_get<Particle>(&self.particles, i);
+            if (p.active) {
+                list.list_set<Particle>(&self.particles, i, Particle {
+                    active: false, kind: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0,
+                    life: 0.0, max_life: 1.0, size: 1.0, gravity: 0.0, drag: 0.0, r: 0, g: 0, b: 0
+                });
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_RINGS) {
+            let r = list.list_get<Ring>(&self.rings, i);
+            if (r.active) {
+                list.list_set<Ring>(&self.rings, i, Ring {
+                    active: false, x: 0.0, y: 0.0, radius: 1.0, max_radius: 10.0,
+                    life: 0.0, max_life: 1.0, thickness: 2.0, r: 0, g: 0, b: 0
+                });
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_FLOATERS) {
+            let f = list.list_get<Floater>(&self.floaters, i);
+            if (f.active) {
+                list.list_set<Floater>(&self.floaters, i, Floater {
+                    active: false, x: 0.0, y: 0.0, vy: 0.0, life: 0.0, max_life: 1.0, value: 0, kind: 0
+                });
+            }
+            i = i + 1;
+        }
+        self.advance_wave();
+    }
+
+    private void function advance_wave() {
+        self.wave = self.wave + 1;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        self.banner_timer = 2.6;
+        self.banner_max = 2.6;
+        if (self.wave % 4 == 0) {
+            self.boss_pending = true;
+            self.banner_kind = 1;
+            self.wave_remaining = 0;
+            self.wave_timer = 3.0;
+            self.banner_timer = 3.0;
+            self.banner_max = 3.0;
+            sfx.play_wave();
+        } else {
+            self.boss_pending = false;
+            self.banner_kind = 0;
+            var int remaining = 4 + self.wave;
+            if (remaining > 15) { remaining = 15; }
+            self.wave_remaining = remaining;
+            self.spawn_timer = 1.0;
+            self.wave_timer = 0.0;
+            sfx.play_wave();
+        }
+    }
+
+    private int function free_bullet() {
+        var int i = 0;
+        while (i < MAX_BULLETS) {
+            if (!list.list_get<Bullet>(&self.bullets, i).active) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private int function free_shot() {
+        var int i = 0;
+        while (i < MAX_SHOTS) {
+            if (!list.list_get<Shot>(&self.shots, i).active) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private int function free_enemy() {
+        var int i = 0;
+        while (i < MAX_ENEMIES) {
+            if (!list.list_get<Enemy>(&self.enemies, i).active) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private int function free_pickup() {
+        var int i = 0;
+        while (i < MAX_PICKUPS) {
+            if (!list.list_get<Pickup>(&self.pickups, i).active) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private int function active_enemies() {
+        var int n = 0;
+        var int i = 0;
+        while (i < MAX_ENEMIES) {
+            if (list.list_get<Enemy>(&self.enemies, i).active) { n = n + 1; }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    private double function rand01() {
+        return self.rng.next_double();
+    }
+
+    private int function rand_range(int lo, int hi) {
+        if (hi <= lo) { return lo; }
+        return lo + (self.rng.next_u32() % ((hi - lo + 1) as uint32)) as int;
+    }
+
+    private void function spawn_bullet(double x, double y, double vx, double vy) {
+        let int idx = self.free_bullet();
+        if (idx < 0) { return; }
+        list.list_set<Bullet>(&self.bullets, idx, Bullet { active: true, x: x, y: y, vx: vx, vy: vy, life: 1.4 });
+    }
+
+    private void function spawn_shot(double x, double y, double vx, double vy, double gravity, int kind) {
+        let int idx = self.free_shot();
+        if (idx < 0) { return; }
+        list.list_set<Shot>(&self.shots, idx, Shot {
+            active: true, x: x, y: y, vx: vx, vy: vy, life: 2.8, gravity: gravity, kind: kind
+        });
+    }
+
+    private void function spawn_enemy(int kind) {
+        let int idx = self.free_enemy();
+        if (idx < 0) { return; }
+        var Enemy e = Enemy {
+            active: true, kind: kind, x: 1050.0, y: 260.0, base_y: 260.0,
+            vx: -220.0, vy: 0.0, hp: 2.0, max_hp: 2.0,
+            fire_timer: 1.4 + self.rand01() * 1.4, fire_cd: 2.4,
+            wob_amp: 14.0, wob_phase: self.rand01() * 6.28, anim: 0.0,
+            hit_flash: 0.0, drop_timer: 2.0, smoke_timer: 0.0, score_value: 100
+        };
+        if (kind == KIND_SCOUT) {
+            e.hp = 2.0;
+            e.fire_cd = 2.5 - (self.wave as double) * 0.04;
+            if (e.fire_cd < 1.4) { e.fire_cd = 1.4; }
+            e.score_value = 100;
+            e.vx = 0.0 - (200.0 + self.rand01() * 70.0);
+            e.base_y = 110.0 + self.rand01() * 280.0;
+            e.wob_amp = 14.0 + self.rand01() * 18.0;
+        } else if (kind == KIND_ACE) {
+            e.hp = 4.0;
+            e.fire_cd = 1.9;
+            e.score_value = 250;
+            e.vx = 0.0 - (280.0 + self.rand01() * 80.0);
+            e.base_y = 120.0 + self.rand01() * 240.0;
+            e.wob_amp = 30.0 + self.rand01() * 24.0;
+            e.wob_phase = self.rand01() * 6.28;
+        } else if (kind == KIND_BOMBER) {
+            e.hp = 10.0;
+            e.fire_cd = 3.4;
+            e.score_value = 400;
+            e.vx = 0.0 - (110.0 + self.rand01() * 40.0);
+            e.base_y = 150.0 + self.rand01() * 150.0;
+            e.wob_amp = 6.0;
+            e.drop_timer = 2.4;
+        } else if (kind == KIND_BALLOON) {
+            e.hp = 3.0;
+            e.fire_cd = 999.0;
+            e.score_value = 150;
+            e.vx = -78.0;
+            e.base_y = 150.0 + self.rand01() * 160.0;
+            e.wob_amp = 26.0;
+        } else {
+            e.hp = 4.0;
+            e.fire_cd = 2.3;
+            e.score_value = 300;
+            e.vx = 0.0 - self.speed;
+            e.base_y = 470.0;
+            e.wob_amp = 0.0;
+            e.drop_timer = 999.0;
+        }
+        e.max_hp = e.hp;
+        e.y = e.base_y;
+        list.list_set<Enemy>(&self.enemies, idx, e);
+    }
+
+    private void function spawn_boss() {
+        self.boss_active = true;
+        self.boss_pending = false;
+        self.boss_hp = 360.0 + (self.wave as double) * 70.0;
+        self.boss_max_hp = self.boss_hp;
+        self.boss_x = 1200.0;
+        self.boss_y = 270.0;
+        self.boss_anim = 0.0;
+        self.boss_gun_a = 2.0;
+        self.boss_gun_b = 3.4;
+        self.boss_bomb_timer = 3.0;
+        self.boss_hit_flash = 0.0;
+        self.banner_kind = 2;
+        self.banner_timer = 2.4;
+        self.banner_max = 2.4;
+        sfx.play_boss();
+    }
+
+    private void function update_player(double dt, bool up, bool down, bool left, bool right,
+                                        bool fire, bool roll, bool bomb) {
+        var double ax = 0.0;
+        var double ay = 0.0;
+        if (up) { ay = ay - 1.0; }
+        if (down) { ay = ay + 1.0; }
+        if (left) { ax = ax - 1.0; }
+        if (right) { ax = ax + 1.0; }
+        let double speed_x = 260.0;
+        let double speed_y = 250.0;
+        self.pvx = approach(self.pvx, ax * speed_x, 1050.0 * dt);
+        self.pvy = approach(self.pvy, ay * speed_y, 1050.0 * dt);
+        self.px = self.px + self.pvx * dt;
+        self.py = self.py + self.pvy * dt;
+        self.px = clampd(self.px, 88.0, 470.0);
+        self.py = clampd(self.py, 84.0, 438.0);
+        self.prop_phase = self.prop_phase + dt * 34.0;
+        self.engine_phase = self.engine_phase + dt;
+
+        if (self.roll_cd > 0.0) { self.roll_cd = self.roll_cd - dt; }
+        if (self.roll_timer > 0.0) { self.roll_timer = self.roll_timer - dt; }
+        if (self.invuln > 0.0) { self.invuln = self.invuln - dt; }
+        if (self.player_hit_flash > 0.0) { self.player_hit_flash = self.player_hit_flash - dt; }
+        if (self.muzzle_timer > 0.0) { self.muzzle_timer = self.muzzle_timer - dt; }
+        if (self.star_timer > 0.0) {
+            self.star_timer = self.star_timer - dt;
+            if (self.star_timer < 0.0) { self.star_timer = 0.0; }
+        }
+
+        // Barrel roll: a short invulnerable window on a cooldown.
+        if (roll && self.roll_cd <= 0.0 && self.roll_timer <= 0.0) {
+            self.roll_timer = 0.62;
+            self.roll_cd = 3.4;
+            self.invuln = 0.9;
+            self.add_ring(self.px, self.py, 12.0, 52.0, 0.45, 240, 226, 190, 2.5);
+            for (var k = 0; k < 6; k = k + 1) {
+                self.add_spark(self.px - 20.0, self.py, 130.0, 190.0, 240, 3);
+            }
+        }
+
+        // Twin machine guns with a heat budget.
+        if (self.fire_cd > 0.0) { self.fire_cd = self.fire_cd - dt; }
+        if (self.overheated) {
+            self.overheat_timer = self.overheat_timer - dt;
+            self.heat = self.heat - 40.0 * dt;
+            if (self.overheat_timer <= 0.0) {
+                self.overheated = false;
+                self.heat = 30.0;
+            }
+        } else if (fire && self.fire_cd <= 0.0) {
+            self.spawn_bullet(self.px + 54.0, self.py - 11.0, 900.0, 0.0);
+            self.spawn_bullet(self.px + 54.0, self.py + 7.0, 900.0, 0.0);
+            self.shots_fired = self.shots_fired + 2;
+            self.fire_cd = 0.098;
+            self.muzzle_timer = 0.055;
+            self.heat = self.heat + 7.2;
+            if (self.heat >= 100.0) {
+                self.heat = 100.0;
+                self.overheated = true;
+                self.overheat_timer = 1.5;
+                sfx.play_heat();
+            }
+            sfx.play_gun();
+        } else {
+            self.heat = self.heat - 18.0 * dt;
+            if (self.heat < 0.0) { self.heat = 0.0; }
+        }
+
+        // Bomb: clears the air and hurts everything on the board.
+        if (bomb && self.bombs > 0) {
+            self.bombs = self.bombs - 1;
+            self.bombs_used = self.bombs_used + 1;
+            self.flash = 1.0;
+            self.shake_timer = 0.5;
+            self.shake_mag = 7.0;
+            self.add_ring(self.px, self.py, 10.0, 420.0, 0.7, 255, 236, 190, 4.0);
+            var int i = 0;
+            while (i < MAX_SHOTS) {
+                let Shot s = list.list_get<Shot>(&self.shots, i);
+                if (s.active) {
+                    list.list_set<Shot>(&self.shots, i, Shot { active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, gravity: 0.0, kind: 0 });
+                }
+                i = i + 1;
+            }
+            i = 0;
+            while (i < MAX_ENEMIES) {
+                let Enemy e = list.list_get<Enemy>(&self.enemies, i);
+                if (e.active) {
+                    self.damage_enemy(i, 5.0);
+                }
+                i = i + 1;
+            }
+            if (self.boss_active) {
+                self.boss_hp = self.boss_hp - 55.0;
+                self.boss_hit_flash = 0.2;
+                if (self.boss_hp <= 0.0) { self.kill_boss(); }
+            }
+            sfx.play_boom();
+        }
+
+        // Engine smoke.
+        if (self.rand01() < 0.35) {
+            self.add_smoke(self.px - 46.0, self.py + 2.0, -40.0 - self.rand01() * 30.0,
+                -12.0 - self.rand01() * 10.0, 0.55, 4.0);
+        }
+    }
+
+    private void function update_enemies(double dt, borrow ptr gfx.Scenery scenery) {
+        var int i = 0;
+        while (i < MAX_ENEMIES) {
+            var Enemy e = list.list_get<Enemy>(&self.enemies, i);
+            if (!e.active) {
+                i = i + 1;
+                continue;
+            }
+            e.anim = e.anim + dt;
+            if (e.hit_flash > 0.0) { e.hit_flash = e.hit_flash - dt; }
+            if (e.kind == KIND_FLAK) {
+                e.x = e.x + e.vx * dt;
+                let int world = (e.x + self.scroll) as int;
+                e.y = (scenery.ground_y(world) as double) - 14.0;
+                e.base_y = e.y;
+            } else {
+                e.x = e.x + e.vx * dt;
+                let double drift = math.sin(e.anim * 1.7 + e.wob_phase) * e.wob_amp;
+                e.y = e.base_y + drift;
+            }
+
+            // Wounded aircraft trail smoke.
+            if (e.hp < e.max_hp && e.kind != KIND_FLAK) {
+                e.smoke_timer = e.smoke_timer - dt;
+                if (e.smoke_timer <= 0.0) {
+                    e.smoke_timer = 0.10;
+                    var int tail_x = 0;
+                    if (e.kind == KIND_SCOUT || e.kind == KIND_ACE) {
+                        tail_x = 30;
+                    } else {
+                        tail_x = 48;
+                    }
+                    self.add_smoke(e.x + (tail_x as double), e.y, 20.0, -6.0, 0.5, 5.0);
+                }
+            }
+
+            if (e.kind == KIND_FLAK) {
+                // Ground battery: arcing flak bursts.
+                e.fire_timer = e.fire_timer - dt;
+                if (e.fire_timer <= 0.0 && e.x > 380.0 && e.x < 950.0) {
+                    e.fire_timer = e.fire_cd;
+                    var double dx = self.px - e.x;
+                    var double dy = self.py - 40.0 - e.y;
+                    let double len = math.sqrt(dx * dx + dy * dy);
+                    if (len > 1.0) {
+                        let double spd = 300.0;
+                        self.spawn_shot(e.x, e.y - 18.0, dx / len * spd, dy / len * spd - 40.0, 0.0, 2);
+                    }
+                    self.add_spark(e.x, e.y - 18.0, 60.0, 90.0, 255, 3);
+                    sfx.play_flak();
+                }
+            } else if (e.kind == KIND_BOMBER) {
+                e.drop_timer = e.drop_timer - dt;
+                if (e.drop_timer <= 0.0 && e.x > 300.0 && e.x < 760.0) {
+                    e.drop_timer = 2.9;
+                    self.spawn_shot(e.x, e.y + 26.0, 0.0 - self.speed * 0.4, 40.0, 300.0, 1);
+                }
+                if (e.fire_timer > 0.0) {
+                    e.fire_timer = e.fire_timer - dt;
+                }
+            } else if (e.kind != KIND_BALLOON) {
+                e.fire_timer = e.fire_timer - dt;
+                if (e.fire_timer <= 0.0 && e.x > 420.0 && e.x < 940.0) {
+                    e.fire_timer = e.fire_cd;
+                    if (e.kind == KIND_ACE) {
+                        var int burst = 0;
+                        while (burst < 3) {
+                            let double spread = ((burst as double) - 1.0) * 0.07;
+                            self.fire_aimed(e.x - 26.0, e.y, 400.0, spread);
+                            burst = burst + 1;
+                        }
+                    } else {
+                        self.fire_aimed(e.x - 22.0, e.y, 330.0, 0.0);
+                    }
+                    sfx.play_gun();
+                }
+            }
+
+            list.list_set<Enemy>(&self.enemies, i, e);
+            if (e.x < -160.0) {
+                self.deactivate_enemy(i);
+            }
+            i = i + 1;
+        }
+    }
+
+    private void function fire_aimed(double x, double y, double spd, double spread) {
+        var double dx = self.px - x;
+        var double dy = self.py - y;
+        let double len = math.sqrt(dx * dx + dy * dy);
+        if (len < 1.0) { return; }
+        dx = dx / len;
+        dy = dy / len;
+        let double angle = math.atan2(dy, dx) + spread;
+        self.spawn_shot(x, y, math.cos(angle) * spd, math.sin(angle) * spd, 0.0, 0);
+    }
+
+    private void function update_boss(double dt) {
+        if (!self.boss_active) { return; }
+        self.boss_anim = self.boss_anim + dt;
+        if (self.boss_x > 790.0) {
+            self.boss_x = self.boss_x - 150.0 * dt;
+        } else {
+            self.boss_x = 790.0 + math.sin(self.boss_anim * 0.4) * 18.0;
+            self.boss_y = 258.0 + math.sin(self.boss_anim * 0.72) * 92.0;
+        }
+        if (self.boss_hit_flash > 0.0) { self.boss_hit_flash = self.boss_hit_flash - dt; }
+        if (self.boss_hp < self.boss_max_hp * 0.5) {
+            self.boss_smoke = self.boss_smoke - dt;
+            if (self.boss_smoke <= 0.0) {
+                self.boss_smoke = 0.08;
+                self.add_smoke(self.boss_x - 20.0 + self.rand01() * 40.0, self.boss_y - 30.0,
+                    -20.0, -30.0, 0.9, 7.0);
+                self.add_fire(self.boss_x - 30.0 + self.rand01() * 60.0, self.boss_y - 20.0, 2);
+            }
+        }
+        if (self.boss_x > 900.0) {
+            return;
+        }
+        var double rage = 1.0;
+        if (self.boss_hp < self.boss_max_hp * 0.4) {
+            rage = 0.62;
+        }
+        self.boss_gun_a = self.boss_gun_a - dt;
+        if (self.boss_gun_a <= 0.0) {
+            self.boss_gun_a = 1.8 * rage;
+            var int i = 0;
+            while (i < 5) {
+                let double spread = ((i as double) - 2.0) * 0.085;
+                self.fire_aimed(self.boss_x - 94.0, self.boss_y + 8.0, 330.0, spread);
+                i = i + 1;
+            }
+            self.add_spark(self.boss_x - 94.0, self.boss_y + 8.0, 40.0, 240.0, 200, 4);
+            sfx.play_gun();
+        }
+        self.boss_gun_b = self.boss_gun_b - dt;
+        if (self.boss_gun_b <= 0.0) {
+            self.boss_gun_b = 3.6 * rage;
+            var int k = 0;
+            while (k < 10) {
+                let double angle = (k as double) / 10.0 * math.TAU + self.boss_anim;
+                self.spawn_shot(self.boss_x, self.boss_y, math.cos(angle) * 210.0, math.sin(angle) * 210.0, 0.0, 0);
+                k = k + 1;
+            }
+            sfx.play_flak();
+        }
+        self.boss_bomb_timer = self.boss_bomb_timer - dt;
+        if (self.boss_bomb_timer <= 0.0) {
+            self.boss_bomb_timer = 4.2 * rage;
+            self.spawn_shot(self.boss_x - 40.0, self.boss_y + 44.0, -30.0, 60.0, 300.0, 1);
+            self.spawn_shot(self.boss_x + 20.0, self.boss_y + 44.0, 10.0, 60.0, 300.0, 1);
+        }
+    }
+
+    private void function update_bullets(double dt) {
+        var int i = 0;
+        while (i < MAX_BULLETS) {
+            var Bullet b = list.list_get<Bullet>(&self.bullets, i);
+            if (!b.active) {
+                i = i + 1;
+                continue;
+            }
+            b.x = b.x + b.vx * dt;
+            b.y = b.y + b.vy * dt;
+            b.life = b.life - dt;
+            var bool spent = b.life <= 0.0 || b.x > 1180.0 || b.y < -40.0 || b.y > 560.0;
+            if (!spent) {
+                var int e = 0;
+                while (e < MAX_ENEMIES) {
+                    let Enemy en = list.list_get<Enemy>(&self.enemies, e);
+                    if (en.active) {
+                        var double reach = 26.0;
+                        if (en.kind == KIND_ACE) { reach = 32.0; }
+                        if (en.kind == KIND_BOMBER) { reach = 52.0; }
+                        let double dx = b.x - en.x;
+                        let double dy = b.y - en.y;
+                        if (dx * dx + dy * dy <= reach * reach) {
+                            self.shots_hit = self.shots_hit + 1;
+                            spent = true;
+                            self.add_spark(b.x, b.y, 90.0, 200.0, 255, 4);
+                            list.list_set<Bullet>(&self.bullets, i, Bullet {
+                                active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0
+                            });
+                            self.damage_enemy(e, 1.0);
+                            break;
+                        }
+                    }
+                    e = e + 1;
+                }
+                if (!spent && self.boss_active) {
+                    let double bdx = b.x - self.boss_x;
+                    let double bdy = b.y - self.boss_y;
+                    if (math.abs(bdx) <= 118.0 && math.abs(bdy) <= 54.0) {
+                        self.shots_hit = self.shots_hit + 1;
+                        spent = true;
+                        self.boss_hp = self.boss_hp - 1.0;
+                        self.boss_hit_flash = 0.06;
+                        self.add_spark(b.x, b.y, 90.0, 200.0 + self.rand01() * 40.0, 200, 4);
+                        list.list_set<Bullet>(&self.bullets, i, Bullet {
+                            active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0
+                        });
+                        if (self.boss_hp <= 0.0) { self.kill_boss(); }
+                    }
+                }
+            }
+            if (spent) {
+                list.list_set<Bullet>(&self.bullets, i, Bullet {
+                    active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0
+                });
+            } else {
+                list.list_set<Bullet>(&self.bullets, i, b);
+            }
+            i = i + 1;
+        }
+    }
+
+    private void function update_shots(double dt, borrow ptr gfx.Scenery scenery) {
+        var int i = 0;
+        while (i < MAX_SHOTS) {
+            var Shot s = list.list_get<Shot>(&self.shots, i);
+            if (!s.active) {
+                i = i + 1;
+                continue;
+            }
+            s.vy = s.vy + s.gravity * dt;
+            s.x = s.x + s.vx * dt;
+            s.y = s.y + s.vy * dt;
+            s.life = s.life - dt;
+            var bool spent = false;
+
+            var double reach = 7.0;
+            if (s.kind == 1) { reach = 9.0; }
+            if (s.kind == 2) { reach = 8.0; }
+            let double dx = s.x - self.px;
+            let double dy = s.y - self.py;
+            if (s.x < 620.0 && dx * dx + dy * dy <= (reach + 15.0) * (reach + 15.0)) {
+                spent = true;
+                if (self.state == STATE_FLYING) {
+                    var int dmg = 10;
+                    if (s.kind == 1) { dmg = 18; }
+                    if (s.kind == 2) { dmg = 13; }
+                    self.hit_player(dmg);
+                }
+                self.add_spark(s.x, s.y, 120.0, 200.0, 120, 3);
+            }
+
+            if (!spent && s.life <= 0.0) {
+                spent = true;
+                if (s.kind == 2) {
+                    self.flak_burst(s.x, s.y);
+                } else if (s.kind == 1) {
+                    self.shell_burst(s.x, s.y, 30.0);
+                }
+            }
+            if (!spent && s.kind == 1) {
+                let int world = (s.x + self.scroll) as int;
+                let int ground = scenery.ground_y(world);
+                if (s.y >= (ground as double) - 10.0) {
+                    spent = true;
+                    self.shell_burst(s.x, (ground as double) - 12.0, 46.0);
+                }
+            }
+            if (spent) {
+                list.list_set<Shot>(&self.shots, i, Shot {
+                    active: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, gravity: 0.0, kind: 0
+                });
+            } else {
+                list.list_set<Shot>(&self.shots, i, s);
+            }
+            i = i + 1;
+        }
+    }
+
+    private void function flak_burst(double x, double y) {
+        self.add_ring(x, y, 4.0, 30.0, 0.32, 214, 206, 186, 1.5);
+        var int i = 0;
+        while (i < 7) {
+            self.add_smoke(x, y, (self.rand01() - 0.5) * 70.0, (self.rand01() - 0.5) * 60.0, 0.65, 5.0);
+            i = i + 1;
+        }
+        let double dx = x - self.px;
+        let double dy = y - self.py;
+        if (dx * dx + dy * dy <= 52.0 * 52.0) {
+            self.hit_player(11);
+        }
+        sfx.play_flak();
+    }
+
+    private void function shell_burst(double x, double y, double radius) {
+        self.add_ring(x, y, 5.0, radius, 0.35, 206, 150, 96, 2.0);
+        self.add_fire(x, y, 5);
+        var int i = 0;
+        while (i < 5) {
+            self.add_smoke(x, y, (self.rand01() - 0.5) * 60.0, -20.0 - self.rand01() * 30.0, 0.8, 6.0);
+            i = i + 1;
+        }
+        let double dx = x - self.px;
+        let double dy = y - self.py;
+        if (dx * dx + dy * dy <= radius * radius) {
+            self.hit_player(16);
+        }
+        self.shake_timer = 0.18;
+        self.shake_mag = 3.0;
+        sfx.play_boom();
+    }
+
+    private void function damage_enemy(int index, double amount) {
+        var Enemy e = list.list_get<Enemy>(&self.enemies, index);
+        if (!e.active) { return; }
+        e.hp = e.hp - amount;
+        e.hit_flash = 0.09;
+        if (e.hp <= 0.0) {
+            self.kill_enemy(index, e);
+        } else {
+            list.list_set<Enemy>(&self.enemies, index, e);
+        }
+    }
+
+    private void function kill_enemy(int index, Enemy e) {
+        let int mult = self.combo_mult();
+        let int awarded = e.score_value * mult * self.score_scale() / 100;
+        self.score = self.score + awarded;
+        self.kills = self.kills + 1;
+        self.combo = self.combo + 1;
+        if (self.combo > self.max_combo) { self.max_combo = self.combo; }
+        self.combo_timer = 5.0;
+        self.add_floater(e.x, e.y - 20.0, awarded, 0);
+        if (e.kind == KIND_BALLOON) {
+            self.add_ring(e.x, e.y, 6.0, 64.0, 0.5, 240, 230, 200, 2.0);
+            self.add_smoke(e.x, e.y, 0.0, -20.0, 0.9, 14.0);
+            var int k = 0;
+            while (k < 10) {
+                self.add_spark(e.x, e.y, 150.0, 210.0, 250, 6);
+                k = k + 1;
+            }
+            sfx.play_pop();
+        } else if (e.kind == KIND_BOMBER) {
+            self.explosion(e.x, e.y, 1.6);
+        } else {
+            self.explosion(e.x, e.y, 1.0);
+        }
+        self.shake_timer = 0.22;
+        self.shake_mag = 4.5;
+        self.maybe_drop(e.x, e.y, e.kind);
+        self.deactivate_enemy(index);
+    }
+
+    private void function kill_boss() {
+        self.boss_active = false;
+        self.boss_hp = 0.0;
+        self.boss_dead_timer = 2.8;
+        let int awarded = 3500 * self.combo_mult();
+        self.score = self.score + awarded;
+        self.kills = self.kills + 1;
+        self.combo = self.combo + 3;
+        if (self.combo > self.max_combo) { self.max_combo = self.combo; }
+        self.add_floater(self.boss_x, self.boss_y, awarded, 0);
+        self.explosion(self.boss_x, self.boss_y, 3.2);
+        self.explosion(self.boss_x - 60.0, self.boss_y + 20.0, 2.0);
+        self.explosion(self.boss_x + 55.0, self.boss_y - 24.0, 2.0);
+        self.flash = 1.0;
+        self.shake_timer = 1.0;
+        self.shake_mag = 10.0;
+        self.banner_kind = 3;
+        self.banner_timer = 2.8;
+        self.banner_max = 2.8;
+        self.wave_remaining = 0;
+        sfx.play_boom();
+    }
+
+    private void function maybe_drop(double x, double y, int kind) {
+        var int chance = 12;
+        if (kind == KIND_BOMBER) { chance = 35; }
+        if (kind == KIND_ACE) { chance = 22; }
+        if (kind == KIND_BALLOON) { chance = 40; }
+        if (self.rand_range(1, 100) > chance) { return; }
+        let int idx = self.free_pickup();
+        if (idx < 0) { return; }
+        var int pick = self.rand_range(0, 3);
+        if (self.hp > self.max_hp - 25.0 && pick == 0) { pick = 1; }
+        if (self.bombs >= self.max_bombs && pick == 1) { pick = 2; }
+        let double bob = self.rand01() * 6.28;
+        list.list_set<Pickup>(&self.pickups, idx, Pickup {
+            active: true, kind: pick, x: x, y: y, vy: 26.0, bob: bob, life: 12.0
+        });
+    }
+
+    private void function update_pickups(double dt) {
+        var int i = 0;
+        while (i < MAX_PICKUPS) {
+            var Pickup p = list.list_get<Pickup>(&self.pickups, i);
+            if (!p.active) {
+                i = i + 1;
+                continue;
+            }
+            p.life = p.life - dt;
+            p.bob = p.bob + dt * 3.0;
+            p.x = p.x - (self.speed + 24.0) * dt;
+            p.y = p.y + p.vy * dt + math.sin(p.bob) * 0.6;
+            if (p.y > 470.0) { p.y = 470.0; }
+            let double dx = p.x - self.px;
+            let double dy = p.y - self.py;
+            if (dx * dx + dy * dy <= 34.0 * 34.0) {
+                self.collect_pickup(p);
+                p.active = false;
+            }
+            if (p.life <= 0.0 || p.x < -40.0) { p.active = false; }
+            list.list_set<Pickup>(&self.pickups, i, p);
+            i = i + 1;
+        }
+    }
+
+    private void function collect_pickup(Pickup p) {
+        if (p.kind == 0) {
+            self.hp = self.hp + 32.0;
+            if (self.hp > self.max_hp) { self.hp = self.max_hp; }
+            self.add_floater(p.x, p.y - 16.0, 32, 1);
+        } else if (p.kind == 1) {
+            if (self.bombs < self.max_bombs) {
+                self.bombs = self.bombs + 1;
+            }
+            self.add_floater(p.x, p.y - 16.0, 1, 2);
+        } else if (p.kind == 2) {
+            self.star_timer = 9.0;
+            self.add_floater(p.x, p.y - 16.0, 2, 3);
+        } else {
+            self.shield = 1;
+            self.add_floater(p.x, p.y - 16.0, 1, 4);
+        }
+        self.add_ring(p.x, p.y, 4.0, 40.0, 0.4, 244, 228, 190, 2.0);
+        sfx.play_pickup();
+    }
+
+    private void function hit_player(int amount) {
+        if (self.state != STATE_FLYING) { return; }
+        if (self.roll_timer > 0.0) { return; }
+        if (self.invuln > 0.0) { return; }
+        if (self.shield > 0) {
+            self.shield = self.shield - 1;
+            self.invuln = 1.1;
+            self.add_ring(self.px, self.py, 10.0, 56.0, 0.4, 170, 210, 220, 2.5);
+            self.add_spark(self.px, self.py, 160.0, 210.0, 230, 6);
+            sfx.play_shield();
+            return;
+        }
+        var double scaled = (amount as double) * self.damage_scale();
+        self.hp = self.hp - scaled;
+        self.damage_taken = self.damage_taken + amount;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        self.invuln = 1.25;
+        self.player_hit_flash = 0.28;
+        self.vignette = 1.0;
+        self.shake_timer = 0.3;
+        self.shake_mag = 5.0;
+        self.add_spark(self.px - 10.0, self.py, 180.0, 170.0, 150, 6);
+        sfx.play_hit();
+        if (self.hp <= 0.0) {
+            self.hp = 0.0;
+            self.die();
+        }
+    }
+
+    private void function die() {
+        self.state = STATE_DYING;
+        self.die_timer = 2.4;
+        self.explosion(self.px, self.py, 2.6);
+        self.explosion(self.px - 18.0, self.py + 10.0, 1.4);
+        self.flash = 1.0;
+        self.shake_timer = 0.9;
+        self.shake_mag = 9.0;
+        sfx.play_over();
+    }
+
+    private void function update_particles(double dt) {
+        var int i = 0;
+        while (i < MAX_PARTICLES) {
+            var Particle p = list.list_get<Particle>(&self.particles, i);
+            if (p.active) {
+                p.life = p.life - dt;
+                if (p.life <= 0.0) {
+                    p.active = false;
+                } else {
+                    p.vy = p.vy + p.gravity * dt;
+                    let double damp = 1.0 - p.drag * dt;
+                    p.vx = p.vx * damp;
+                    p.vy = p.vy * damp;
+                    p.x = p.x + p.vx * dt;
+                    p.y = p.y + p.vy * dt;
+                }
+                list.list_set<Particle>(&self.particles, i, p);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_RINGS) {
+            var Ring r = list.list_get<Ring>(&self.rings, i);
+            if (r.active) {
+                r.life = r.life - dt;
+                r.radius = r.radius + (r.max_radius - r.radius) * math.min(1.0, dt * 7.0);
+                if (r.life <= 0.0) { r.active = false; }
+                list.list_set<Ring>(&self.rings, i, r);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < MAX_FLOATERS) {
+            var Floater f = list.list_get<Floater>(&self.floaters, i);
+            if (f.active) {
+                f.life = f.life - dt;
+                f.y = f.y + f.vy * dt;
+                if (f.life <= 0.0) { f.active = false; }
+                list.list_set<Floater>(&self.floaters, i, f);
+            }
+            i = i + 1;
+        }
+    }
+
+    private void function add_spark(double x, double y, double vx, double vy, int b, int count) {
+        var int n = 0;
+        while (n < count) {
+            var int idx = -1;
+            var int i = 0;
+            while (i < MAX_PARTICLES) {
+                if (!list.list_get<Particle>(&self.particles, i).active) { idx = i; break; }
+                i = i + 1;
+            }
+            if (idx < 0) { return; }
+            let double speed = 30.0 + self.rand01() * 150.0;
+            let double angle = self.rand01() * 6.2831;
+            let double p_life = 0.20 + self.rand01() * 0.22;
+            let double p_size = 1.0 + self.rand01() * 2.0;
+            list.list_set<Particle>(&self.particles, idx, Particle {
+                active: true, kind: 0,
+                x: x, y: y,
+                vx: math.cos(angle) * speed + vx * 0.2,
+                vy: math.sin(angle) * speed + vy * 0.2,
+                life: p_life, max_life: 0.42,
+                size: p_size, gravity: 90.0, drag: 1.6,
+                r: 255, g: 196, b: b
+            });
+            n = n + 1;
+        }
+    }
+
+    private void function add_smoke(double x, double y, double vx, double vy, double life, double size) {
+        var int idx = -1;
+        var int i = 0;
+        while (i < MAX_PARTICLES) {
+            if (!list.list_get<Particle>(&self.particles, i).active) { idx = i; break; }
+            i = i + 1;
+        }
+        if (idx < 0) { return; }
+        let int grey = 150 + self.rand_range(0, 40);
+        list.list_set<Particle>(&self.particles, idx, Particle {
+            active: true, kind: 1,
+            x: x, y: y, vx: vx, vy: vy,
+            life: life, max_life: life, size: size,
+            gravity: -14.0, drag: 0.8,
+            r: grey, g: grey - 6, b: grey - 16
+        });
+    }
+
+    private void function add_fire(double x, double y, int count) {
+        var int n = 0;
+        while (n < count) {
+            var int idx = -1;
+            var int i = 0;
+            while (i < MAX_PARTICLES) {
+                if (!list.list_get<Particle>(&self.particles, i).active) { idx = i; break; }
+                i = i + 1;
+            }
+            if (idx < 0) { return; }
+            let double angle = self.rand01() * 6.2831;
+            let double speed = 10.0 + self.rand01() * 70.0;
+            let double f_life = 0.32 + self.rand01() * 0.5;
+            let double f_size = 4.0 + self.rand01() * 9.0;
+            list.list_set<Particle>(&self.particles, idx, Particle {
+                active: true, kind: 2,
+                x: x, y: y,
+                vx: math.cos(angle) * speed,
+                vy: math.sin(angle) * speed - 18.0,
+                life: f_life, max_life: 0.82,
+                size: f_size, gravity: -30.0, drag: 1.4,
+                r: 255, g: 150, b: 60
+            });
+            n = n + 1;
+        }
+    }
+
+    private void function add_debris(double x, double y, int count) {
+        var int n = 0;
+        while (n < count) {
+            var int idx = -1;
+            var int i = 0;
+            while (i < MAX_PARTICLES) {
+                if (!list.list_get<Particle>(&self.particles, i).active) { idx = i; break; }
+                i = i + 1;
+            }
+            if (idx < 0) { return; }
+            let double angle = self.rand01() * 6.2831;
+            let double speed = 60.0 + self.rand01() * 170.0;
+            let double d_life = 0.5 + self.rand01() * 0.6;
+            let double d_size = 2.0 + self.rand01() * 2.0;
+            list.list_set<Particle>(&self.particles, idx, Particle {
+                active: true, kind: 3,
+                x: x, y: y,
+                vx: math.cos(angle) * speed,
+                vy: math.sin(angle) * speed - 40.0,
+                life: d_life, max_life: 1.1,
+                size: d_size, gravity: 320.0, drag: 0.2,
+                r: 70, g: 62, b: 52
+            });
+            n = n + 1;
+        }
+    }
+
+    private void function add_ring(double x, double y, double r0, double r1, double life,
+                                   int r, int g, int b, double thickness) {
+        var int idx = -1;
+        var int i = 0;
+        while (i < MAX_RINGS) {
+            if (!list.list_get<Ring>(&self.rings, i).active) { idx = i; break; }
+            i = i + 1;
+        }
+        if (idx < 0) { return; }
+        list.list_set<Ring>(&self.rings, idx, Ring {
+            active: true, x: x, y: y, radius: r0, max_radius: r1,
+            life: life, max_life: life, thickness: thickness, r: r, g: g, b: b
+        });
+    }
+
+    private void function add_floater(double x, double y, int value, int kind) {
+        var int idx = -1;
+        var int i = 0;
+        while (i < MAX_FLOATERS) {
+            if (!list.list_get<Floater>(&self.floaters, i).active) { idx = i; break; }
+            i = i + 1;
+        }
+        if (idx < 0) { return; }
+        list.list_set<Floater>(&self.floaters, idx, Floater {
+            active: true, x: x, y: y, vy: -26.0, life: 0.9, max_life: 0.9, value: value, kind: kind
+        });
+    }
+
+    private void function explosion(double x, double y, double scale) {
+        self.add_ring(x, y, 6.0 * scale, 78.0 * scale, 0.45, 236, 190, 120, 2.0);
+        self.add_ring(x, y, 2.0, 42.0 * scale, 0.3, 255, 236, 200, 1.5);
+        self.add_fire(x, y, (5.0 * scale) as int + 2);
+        self.add_debris(x, y, (4.0 * scale) as int + 1);
+        var int s = 0;
+        while (s < 4) {
+            self.add_smoke(x + (self.rand01() - 0.5) * 20.0, y + (self.rand01() - 0.5) * 16.0,
+                (self.rand01() - 0.5) * 40.0, -20.0 - self.rand01() * 30.0, 0.9, 7.0 * scale);
+            s = s + 1;
+        }
+        var int sp = 0;
+        while (sp < 5) {
+            self.add_spark(x, y, 80.0, 210.0, 250, 4);
+            sp = sp + 1;
+        }
+    }
+
+    private void function deactivate_enemy(int index) {
+        list.list_set<Enemy>(&self.enemies, index, Enemy {
+            active: false, kind: 0, x: 0.0, y: 0.0, base_y: 0.0, vx: 0.0, vy: 0.0,
+            hp: 0.0, max_hp: 1.0, fire_timer: 0.0, fire_cd: 1.0, wob_amp: 0.0,
+            wob_phase: 0.0, anim: 0.0, hit_flash: 0.0, drop_timer: 0.0, smoke_timer: 0.0,
+            score_value: 0
+        });
+    }
+
+    public void function update(
+        double dt,
+        bool up, bool down, bool left, bool right,
+        bool fire, bool roll, bool bomb,
+        borrow ptr gfx.Scenery scenery
+    ) {
+        if (dt > 0.05) { dt = 0.05; }
+        if (dt < 0.0001) { dt = 0.0001; }
+        self.time = self.time + dt;
+        if (self.shake_timer > 0.0) { self.shake_timer = self.shake_timer - dt; }
+        if (self.flash > 0.0) { self.flash = self.flash - dt * 2.6; }
+        if (self.vignette > 0.0) { self.vignette = self.vignette - dt * 1.8; }
+        if (self.banner_timer > 0.0) { self.banner_timer = self.banner_timer - dt; }
+        if (self.display_score < self.score) {
+            var int gap = self.score - self.display_score;
+            var int step = gap / 6 + 17;
+            self.display_score = self.display_score + step;
+            if (self.display_score > self.score) { self.display_score = self.score; }
+        }
+
+        if (self.state == STATE_DYING) {
+            self.die_timer = self.die_timer - dt;
+            self.update_particles(dt);
+            self.scroll = self.scroll + self.speed * 0.35 * dt;
+            if (self.die_timer <= 0.0) {
+                self.state = STATE_OVER;
+                self.run_over = true;
+            }
+            return;
+        }
+        if (self.state != STATE_FLYING) {
+            self.update_particles(dt);
+            return;
+        }
+
+        self.run_seconds = self.run_seconds + dt;
+        self.run_seconds_i = self.run_seconds as int;
+        self.scroll = self.scroll + self.speed * dt;
+        self.update_player(dt, up, down, left, right, fire, roll, bomb);
+
+        if (self.combo > 0) {
+            self.combo_timer = self.combo_timer - dt;
+            if (self.combo_timer <= 0.0) {
+                self.combo = 0;
+                self.combo_timer = 0.0;
+            }
+        }
+
+        self.update_enemies(dt, scenery);
+        self.update_boss(dt);
+        self.update_bullets(dt);
+        self.update_shots(dt, scenery);
+        self.update_pickups(dt);
+        self.update_particles(dt);
+
+        // Wave flow.
+        if (self.boss_pending) {
+            self.wave_timer = self.wave_timer - dt;
+            if (self.wave_timer <= 0.0) {
+                self.spawn_boss();
+            }
+        } else if (self.boss_active) {
+            // the boss timer drives itself
+        } else if (self.boss_dead_timer > 0.0) {
+            self.boss_dead_timer = self.boss_dead_timer - dt;
+            if (self.boss_dead_timer <= 0.0) {
+                self.advance_wave();
+            }
+        } else if (self.wave_remaining > 0) {
+            self.spawn_timer = self.spawn_timer - dt;
+            if (self.spawn_timer <= 0.0 && self.active_enemies() < 8) {
+                self.spawn_timer = 1.15 - (self.wave as double) * 0.03;
+                if (self.spawn_timer < 0.42) { self.spawn_timer = 0.42; }
+                self.spawn_timer = self.spawn_timer * (0.7 + self.rand01() * 0.7);
+                self.spawn_enemy(self.pick_enemy_kind());
+                self.wave_remaining = self.wave_remaining - 1;
+            }
+        } else if (self.active_enemies() == 0) {
+            self.advance_wave();
+        }
+
+        // Collision with enemy airframes.
+        var int i = 0;
+        while (i < MAX_ENEMIES) {
+            let Enemy e = list.list_get<Enemy>(&self.enemies, i);
+            if (e.active) {
+                var double reach = 30.0;
+                if (e.kind == KIND_BOMBER) { reach = 54.0; }
+                if (e.kind == KIND_FLAK) { reach = 26.0; }
+                let double dx = e.x - self.px;
+                let double dy = e.y - self.py;
+                if (dx * dx + dy * dy <= reach * reach) {
+                    if (self.roll_timer > 0.0) {
+                        self.add_floater(e.x, e.y, 150, 0);
+                        self.score = self.score + 150;
+                        self.explosion(e.x, e.y, 1.0);
+                        self.deactivate_enemy(i);
+                    } else {
+                        self.hit_player(30);
+                        self.explosion(e.x, e.y, 1.2);
+                        self.deactivate_enemy(i);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    private int function pick_enemy_kind() {
+        let int roll = self.rand_range(1, 100);
+        if (self.wave >= 5 && roll <= 18) { return KIND_BOMBER; }
+        if (self.wave >= 3 && roll <= 38) { return KIND_ACE; }
+        if (self.wave >= 2 && roll <= 52) { return KIND_BALLOON; }
+        if (self.wave >= 3 && roll <= 64) { return KIND_FLAK; }
+        return KIND_SCOUT;
+    }
+
+    // ------------------------------------------------------------- rendering
+
+    private void function draw_player(borrow mut ptr canvas.Canvas c, int sx, int sy) {
+        let int px_i = (self.px as int) + sx;
+        let int py_i = (self.py as int) + sy;
+        var int offset = 0;
+        if (self.roll_timer > 0.0) {
+            offset = (math.sin(self.roll_timer * 42.0) * 3.0) as int;
+        }
+        let int flash = (self.player_hit_flash * 500.0) as int;
+        if (self.pvy < -55.0) {
+            (*c).blit_tint(&self.player_climb, px_i - 44 + offset, py_i - 24, palette.CREAM, flash);
+        } else if (self.pvy > 55.0) {
+            (*c).blit_tint(&self.player_dive, px_i - 44 + offset, py_i - 24, palette.CREAM, flash);
+        } else {
+            (*c).blit_tint(&self.player_level, px_i - 44 + offset, py_i - 24, palette.CREAM, flash);
+        }
+        if (self.player_hit_flash > 0.0) {
+            (*c).draw_ring_alpha((px_i) as int32, py_i as int32, 26.0, 29.0,
+                palette.argb((self.player_hit_flash * 240.0) as int, 240, 180, 140));
+        }
+
+        // Propeller disc and blades.
+        let int nose_x = px_i + 44;
+        (*c).draw_ellipse_alpha(nose_x as int32, py_i as int32, 4 as int32, 16 as int32,
+            palette.argb(48, 246, 235, 210));
+        let double a = self.prop_phase;
+        let int bx = (math.cos(a) * 3.0) as int;
+        let int by = (math.sin(a) * 15.0) as int;
+        (*c).draw_line((nose_x - bx) as int32, (py_i - by) as int32, (nose_x + bx) as int32, (py_i + by) as int32, palette.argb(120, 60, 50, 42));
+        (*c).set_pixel((nose_x) as int32, py_i as int32, palette.BRASS);
+        if (self.muzzle_timer > 0.0) {
+            (*c).draw_circle((nose_x + 8) as int32, (py_i - 11) as int32, 4 as int32, palette.argb(210, 255, 236, 190));
+            (*c).draw_circle((nose_x + 10) as int32, (py_i - 11) as int32, 2 as int32, palette.CREAM);
+        }
+
+        if (self.shield > 0) {
+            (*c).draw_ring_alpha(px_i as int32, py_i as int32, 34.0, 36.0, palette.argb(150, 160, 200, 212));
+        }
+        if (self.roll_timer > 0.0) {
+            let int alpha = (self.roll_timer / 0.62 * 120.0) as int;
+            (*c).draw_ring_alpha(px_i as int32, py_i as int32, 30.0, 33.0, palette.argb(alpha, 244, 228, 190));
+        }
+    }
+
+    private void function draw_flak(borrow mut ptr canvas.Canvas c, Enemy e, int sx, int sy) {
+        let int x = (e.x as int) + sx;
+        let int y = (e.y as int) + sy;
+        // sandbags
+        (*c).fill_rect((x - 20) as int32, (y + 4) as int32, 40 as int32, 6 as int32, palette.UMBER_DARK);
+        (*c).fill_rect((x - 16) as int32, (y - 2) as int32, 12 as int32, 6 as int32, palette.SAND_MID);
+        (*c).fill_rect((x - 4) as int32, (y - 4) as int32, 12 as int32, 8 as int32, palette.SAND);
+        (*c).fill_rect((x + 8) as int32, (y - 2) as int32, 10 as int32, 6 as int32, palette.SAND_MID);
+        // mount and barrel
+        (*c).fill_rect((x - 8) as int32, (y - 14) as int32, 16 as int32, 12 as int32, palette.GUNMETAL);
+        (*c).fill_rect((x - 6) as int32, (y - 12) as int32, 12 as int32, 2 as int32, palette.GUNMETAL_LT);
+        let int32 bx = (x - 20) as int32;
+        let int32 by = (y - 34) as int32;
+        (*c).draw_line((x - 4) as int32, (y - 12) as int32, bx, by, palette.INK_SOFT);
+        (*c).draw_line((x - 3) as int32, (y - 12) as int32, bx + (1 as int32), by, palette.GUNMETAL_LT);
+        (*c).fill_rect((x - 14) as int32, (y - 4) as int32, 4 as int32, 4 as int32, palette.BRASS);
+        if (e.hit_flash > 0.0) {
+            (*c).draw_circle((x + 2) as int32, (y - 8) as int32, 8 as int32, palette.argb(130, 255, 236, 200));
+        }
+    }
+
+    private void function draw_balloon(borrow mut ptr canvas.Canvas c, Enemy e, int sx, int sy) {
+        let int x = (e.x as int) + sx;
+        let int y = (e.y as int) + sy;
+        let int32 rx = 24 as int32;
+        let int32 ry = 30 as int32;
+        (*c).draw_ellipse(x as int32, y as int32, rx, ry, palette.SAND_LIGHT);
+        (*c).draw_ellipse((x + 3) as int32, (y - 2) as int32, (rx - (4 as int32)) as int32, (ry - (5 as int32)) as int32, palette.CREAM);
+        // vertical stripes clipped to the envelope
+        var int dy = -26;
+        while (dy <= 26) {
+            let double f = (dy as double) / 30.0;
+            let double half = 24.0 * math.sqrt(math.max(0.0, 1.0 - f * f));
+            (*c).set_pixel((x - (half as int)) as int32, (y + dy) as int32, palette.RUST);
+            (*c).set_pixel((x + (half as int)) as int32, (y + dy) as int32, palette.RUST_DARK);
+            dy = dy + 3;
+        }
+        (*c).fill_rect((x - 3) as int32, (y - 21) as int32, 6 as int32, 9 as int32, palette.RUST);
+        (*c).fill_rect((x - 2) as int32, (y + 28) as int32, 4 as int32, 7 as int32, palette.UMBER_DARK);
+        (*c).draw_line((x - 20) as int32, (y + 16) as int32, (x - 3) as int32, (y + 28) as int32, palette.INK_SOFT);
+        (*c).draw_line((x + 20) as int32, (y + 16) as int32, (x + 3) as int32, (y + 28) as int32, palette.INK_SOFT);
+        if (e.hit_flash > 0.0) {
+            (*c).draw_ellipse((x) as int32, (y) as int32, 26 as int32, 32 as int32, palette.argb(110, 255, 240, 210));
+        }
+    }
+
+    private void function draw_boss(borrow mut ptr canvas.Canvas c, int sx, int sy) {
+        let int x = (self.boss_x as int) + sx;
+        let int y = (self.boss_y as int) + sy;
+        // shadow on the dune
+        // hull
+        (*c).draw_ellipse(x as int32, y as int32, 118 as int32, 42 as int32, palette.GUNMETAL);
+        (*c).draw_ellipse(x as int32, (y + 6) as int32, 112 as int32, 30 as int32, palette.mix(palette.GUNMETAL, palette.BLACK, 40));
+        (*c).draw_ellipse(x as int32, (y - 12) as int32, 104 as int32, 24 as int32, palette.GUNMETAL_LT);
+        (*c).draw_ellipse((x - 18) as int32, (y - 18) as int32, 76 as int32, 14 as int32, palette.mix(palette.GUNMETAL_LT, palette.CREAM, 40));
+        // panel seams
+        var int seam = -90;
+        while (seam <= 96) {
+            (*c).draw_line((x + seam) as int32, (y - 38) as int32, (x + seam) as int32, (y + 38) as int32,
+                palette.argb(90, 28, 26, 24));
+            seam = seam + 30;
+        }
+        // rust identification band
+        (*c).fill_rect((x - 46) as int32, (y - 40) as int32, 12 as int32, 80 as int32, palette.RUST_DARK);
+        (*c).fill_rect((x + 38) as int32, (y - 40) as int32, 8 as int32, 80 as int32, palette.RUST_DARK);
+        // gondola
+        (*c).draw_ellipse((x - 20) as int32, (y + 44) as int32, 52 as int32, 14 as int32, palette.GUNMETAL);
+        (*c).fill_rect((x - 60) as int32, (y + 38) as int32, 80 as int32, 12 as int32, palette.GUNMETAL);
+        // turrets
+        (*c).draw_circle((x - 92) as int32, (y + 8) as int32, 11 as int32, palette.INK_SOFT);
+        (*c).draw_circle((x - 92) as int32, (y + 8) as int32, 7 as int32, palette.RUST_DARK);
+        (*c).draw_circle((x + 78) as int32, (y + 20) as int32, 9 as int32, palette.INK_SOFT);
+        (*c).draw_circle((x + 78) as int32, (y + 20) as int32, 5 as int32, palette.RUST_DARK);
+        // engines
+        (*c).draw_ellipse((x + 64) as int32, (y + 40) as int32, 22 as int32, 10 as int32, palette.GUNMETAL_LT);
+        (*c).draw_ellipse((x + 84) as int32, (y + 40) as int32, 5 as int32, 16 as int32, palette.argb(80, 236, 226, 200));
+        // nose props
+        (*c).draw_ellipse((x - 112) as int32, (y + 10) as int32, 4 as int32, 17 as int32, palette.argb(80, 236, 226, 200));
+        // core weak point
+        let uint32 core = palette.mix(palette.BRASS, palette.WHITE, 80);
+        (*c).draw_circle(x as int32, (y - 4) as int32, 15 as int32, palette.BRASS_DARK);
+        (*c).draw_circle(x as int32, (y - 4) as int32, 11 as int32, core);
+        (*c).draw_circle(x as int32, (y - 4) as int32, 5 as int32, palette.INK);
+        if (self.boss_hit_flash > 0.0) {
+            (*c).draw_ellipse(x as int32, y as int32, 120 as int32, 44 as int32,
+                palette.argb((self.boss_hit_flash * 220.0) as int, 255, 244, 214));
+        }
+    }
+
+    private void function draw_world(borrow mut ptr canvas.Canvas screen,
+                                     borrow ptr gfx.Scenery scenery,
+                                     int sx, int sy) {
+        // pickup markers
+        var int i = 0;
+        while (i < MAX_PICKUPS) {
+            let Pickup p = list.list_get<Pickup>(&self.pickups, i);
+            if (p.active) {
+                let int x = (p.x as int) + sx;
+                let int y = (p.y as int) + sy;
+                let int bob = (math.sin(p.bob) * 3.0) as int;
+                if (p.kind == 0) {
+                    (*screen).fill_rect((x - 10) as int32, (y - 10 + bob) as int32, 20 as int32, 20 as int32, palette.INK_SOFT);
+                    (*screen).fill_rect((x - 8) as int32, (y - 8 + bob) as int32, 16 as int32, 16 as int32, palette.CREAM);
+                    (*screen).fill_rect((x - 2) as int32, (y - 5 + bob) as int32, 4 as int32, 11 as int32, palette.RUST);
+                    (*screen).fill_rect((x - 5) as int32, (y - 2 + bob) as int32, 10 as int32, 4 as int32, palette.RUST);
+                } else if (p.kind == 1) {
+                    (*screen).draw_ellipse((x) as int32, (y + bob) as int32, 9 as int32, 10 as int32, palette.INK_SOFT);
+                    (*screen).draw_ellipse((x) as int32, (y + bob) as int32, 7 as int32, 8 as int32, palette.GUNMETAL_LT);
+                    (*screen).fill_rect((x - 1) as int32, (y - 13 + bob) as int32, 2 as int32, 5 as int32, palette.BRASS);
+                    (*screen).fill_rect((x - 3) as int32, (y - 15 + bob) as int32, 6 as int32, 2 as int32, palette.BRASS);
+                } else if (p.kind == 2) {
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 10 as int32, palette.BRASS_DARK);
+                    let int spin = (self.time * 140.0 + (p.bob * 20.0)) as int;
+                    var int arm = 0;
+                    while (arm < 5) {
+                        let double ang = (arm as double) * 1.2566 + (spin as double) * 0.017;
+                        let int ax = (math.cos(ang) * 8.0) as int;
+                        let int ay = (math.sin(ang) * 8.0) as int;
+                        (*screen).draw_line((x) as int32, (y + bob) as int32, (x + ax) as int32, (y + bob + ay) as int32,
+                            palette.CREAM);
+                        arm = arm + 1;
+                    }
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 3 as int32, palette.CREAM);
+                } else {
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 11 as int32, palette.INK_SOFT);
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 9 as int32, palette.TEAL);
+                    (*screen).draw_ring_alpha((x) as int32, (y + bob) as int32, 4.0, 6.0,
+                        palette.argb(200, 198, 224, 226));
+                }
+            }
+            i = i + 1;
+        }
+
+        // shadow under the player, on the near dune
+        let int world_px = (self.px as int) + (self.scroll as int);
+        let int ground = scenery.ground_y(world_px) + sy;
+        (*screen).blit_alpha(&self.shadow_sprite, (self.px as int) - 60 + sx, ground - 8);
+
+        // enemies
+        i = 0;
+        while (i < MAX_ENEMIES) {
+            let Enemy e = list.list_get<Enemy>(&self.enemies, i);
+            if (e.active) {
+                let int x = (e.x as int) + sx;
+                let int y = (e.y as int) + sy;
+                if (e.kind == KIND_SCOUT) {
+                    (*screen).blit_tint(&self.scout_sprite, x - 33, y - 19, palette.CREAM, (e.hit_flash * 600.0) as int);
+                    (*screen).draw_ellipse_alpha((x - 38) as int32, y as int32, 3 as int32, 12 as int32,
+                        palette.argb(60, 236, 226, 200));
+                } else if (e.kind == KIND_ACE) {
+                    (*screen).blit_tint(&self.ace_sprite, x - 43, y - 24, palette.CREAM, (e.hit_flash * 600.0) as int);
+                    (*screen).draw_ellipse_alpha((x - 48) as int32, y as int32, 3 as int32, 12 as int32,
+                        palette.argb(60, 236, 226, 200));
+                } else if (e.kind == KIND_BOMBER) {
+                    (*screen).blit_tint(&self.bomber_sprite, x - 59, y - 29, palette.CREAM, (e.hit_flash * 600.0) as int);
+                    (*screen).draw_ellipse_alpha((x - 66) as int32, (y - 6) as int32, 3 as int32, 10 as int32,
+                        palette.argb(60, 236, 226, 200));
+                    (*screen).draw_ellipse_alpha((x - 32) as int32, (y - 8) as int32, 3 as int32, 10 as int32,
+                        palette.argb(60, 236, 226, 200));
+                } else if (e.kind == KIND_BALLOON) {
+                    self.draw_balloon(screen, e, sx, sy);
+                } else {
+                    self.draw_flak(screen, e, sx, sy);
+                }
+            }
+            i = i + 1;
+        }
+
+        // boss
+        if (self.boss_active) {
+            let int bw = (self.boss_x as int) + (self.scroll as int);
+            let int bg = scenery.ground_y(bw) + sy;
+            (*screen).draw_ellipse(((self.boss_x as int) + sx) as int32, (bg - 10) as int32, 130 as int32, 22 as int32,
+                palette.argb(40, 42, 28, 18));
+            self.draw_boss(screen, sx, sy);
+        }
+
+        // player
+        if (self.state != STATE_DYING && self.state != STATE_OVER) {
+            self.draw_player(screen, sx, sy);
+        }
+
+        // bullets
+        i = 0;
+        while (i < MAX_BULLETS) {
+            let Bullet b = list.list_get<Bullet>(&self.bullets, i);
+            if (b.active) {
+                let int x = (b.x as int) + sx;
+                let int y = (b.y as int) + sy;
+                (*screen).fill_rect((x - 12) as int32, (y - 1) as int32, 12 as int32, 3 as int32,
+                    palette.argb(150, 236, 190, 120));
+                (*screen).fill_rect((x - 6) as int32, (y) as int32, 8 as int32, 1 as int32, palette.CREAM);
+            }
+            i = i + 1;
+        }
+
+        // enemy shots
+        i = 0;
+        while (i < MAX_SHOTS) {
+            let Shot s = list.list_get<Shot>(&self.shots, i);
+            if (s.active) {
+                let int x = (s.x as int) + sx;
+                let int y = (s.y as int) + sy;
+                if (s.kind == 1) {
+                    (*screen).draw_ellipse((x) as int32, (y) as int32, 5 as int32, 9 as int32, palette.INK_SOFT);
+                    (*screen).fill_rect((x - 1) as int32, (y - 10) as int32, 2 as int32, 4 as int32, palette.BRASS);
+                } else if (s.kind == 2) {
+                    (*screen).draw_circle((x) as int32, (y) as int32, 4 as int32, palette.RUST_DARK);
+                    (*screen).draw_circle((x) as int32, (y) as int32, 2 as int32, palette.GOLD);
+                } else {
+                    (*screen).fill_rect((x - 5) as int32, (y - 2) as int32, 10 as int32, 4 as int32,
+                        palette.argb(130, 200, 120, 90));
+                    (*screen).fill_rect((x - 2) as int32, (y - 1) as int32, 5 as int32, 2 as int32, palette.SAND_LIGHT);
+                }
+            }
+            i = i + 1;
+        }
+
+        // particles
+        i = 0;
+        while (i < MAX_PARTICLES) {
+            let Particle p = list.list_get<Particle>(&self.particles, i);
+            if (p.active) {
+                let double f = p.life / p.max_life;
+                var int alpha = (f * 255.0) as int;
+                if (alpha > 255) { alpha = 255; }
+                let int x = (p.x as int) + sx;
+                let int y = (p.y as int) + sy;
+                if (p.kind == 0) {
+                    let int s = (p.size * (0.5 + f * 0.7)) as int + 1;
+                    (*screen).fill_rect((x - s / 2) as int32, (y - s / 2) as int32, s as int32, s as int32,
+                        palette.argb(alpha, p.r, p.g, p.b));
+                } else if (p.kind == 1) {
+                    let int rad = (p.size * (1.5 - f * 0.5)) as int + 2;
+                    (*screen).draw_circle((x) as int32, (y) as int32, rad as int32,
+                        palette.argb((alpha * 3 / 5) as int, p.r, p.g, p.b));
+                } else if (p.kind == 2) {
+                    let int rad = (p.size * (0.4 + f * 0.8)) as int + 1;
+                    let int rr = (150.0 + 105.0 * f) as int;
+                    let int gg = (70.0 + 140.0 * f) as int;
+                    let int bb = (40.0 + 120.0 * f) as int;
+                    (*screen).draw_circle((x) as int32, (y) as int32, rad as int32,
+                        palette.argb((alpha * 4 / 5) as int, rr, gg, bb));
+                } else {
+                    let int s = (p.size * (0.6 + f * 0.6)) as int + 1;
+                    (*screen).fill_rect((x - s / 2) as int32, (y - s / 2) as int32, s as int32, s as int32,
+                        palette.argb(alpha, p.r, p.g, p.b));
+                }
+            }
+            i = i + 1;
+        }
+
+        // shock rings
+        i = 0;
+        while (i < MAX_RINGS) {
+            let Ring r = list.list_get<Ring>(&self.rings, i);
+            if (r.active) {
+                let double f = r.life / r.max_life;
+                let int alpha = (f * 190.0) as int;
+                (*screen).draw_ring_alpha(((r.x as int) + sx) as int32, ((r.y as int) + sy) as int32,
+                    r.radius - r.thickness, r.radius, palette.argb(alpha, r.r, r.g, r.b));
+            }
+            i = i + 1;
+        }
+
+        // score floaters
+        i = 0;
+        while (i < MAX_FLOATERS) {
+            let Floater fl = list.list_get<Floater>(&self.floaters, i);
+            if (fl.active) {
+                let int alpha = (fl.life / fl.max_life * 255.0) as int;
+                let int x = (fl.x as int) + sx;
+                let int y = (fl.y as int) + sy;
+                if (fl.kind == 0) {
+                    font.draw_text(screen, x, y, 1, palette.argb(alpha, 246, 236, 210), "+");
+                    font.draw_int(screen, x + 7, y, 1, palette.argb(alpha, 246, 236, 210), fl.value);
+                } else if (fl.kind == 1) {
+                    font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 200, 240, 200), "REPAIR");
+                } else if (fl.kind == 2) {
+                    font.draw_text(screen, x - 10, y, 1, palette.argb(alpha, 240, 230, 190), "BOMB");
+                } else if (fl.kind == 3) {
+                    font.draw_text(screen, x - 10, y, 1, palette.argb(alpha, 250, 230, 160), "STAR");
+                } else {
+                    font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 190, 220, 230), "SHIELD");
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    private void function draw_hud(borrow mut ptr canvas.Canvas screen, int fps) {
+        // instrument panel
+        (*screen).fill_rect(0 as int32, HUD_Y as int32, VIEW_W as int32, (600 - HUD_Y) as int32, palette.PANEL);
+        var int y = HUD_Y;
+        while (y < 600) {
+            let double t = ((y - HUD_Y) as double) / 84.0;
+            let uint32 col = palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, (t * 190.0) as int);
+            (*screen).fill_rect(0 as int32, y as int32, VIEW_W as int32, 1 as int32, col);
+            y = y + 1;
+        }
+        (*screen).fill_rect(0 as int32, HUD_Y as int32, VIEW_W as int32, 3 as int32, palette.BRASS_DARK);
+        (*screen).fill_rect(0 as int32, (HUD_Y + 3) as int32, VIEW_W as int32, 1 as int32, palette.mix(palette.BRASS_DARK, palette.BLACK, 80));
+        var int rx = 18;
+        while (rx < VIEW_W) {
+            ui.rivet(screen, rx, HUD_Y + 5, palette.BRASS);
+            rx = rx + 38;
+        }
+        (*screen).fill_rect(296 as int32, (HUD_Y + 10) as int32, 1 as int32, 66 as int32, palette.BLACK);
+        (*screen).fill_rect(560 as int32, (HUD_Y + 10) as int32, 1 as int32, 66 as int32, palette.BLACK);
+        (*screen).fill_rect(764 as int32, (HUD_Y + 10) as int32, 1 as int32, 66 as int32, palette.BLACK);
+
+        // score
+        font.draw_text(screen, 16, HUD_Y + 9, 1, palette.PAPER_DIM, "SCORE");
+        font.draw_int_padded(screen, 16, HUD_Y + 20, 3, palette.CREAM, self.display_score, 6);
+        font.draw_text(screen, 16, HUD_Y + 47, 1, palette.PAPER_DIM, "BEST");
+        font.draw_int_padded(screen, 52, HUD_Y + 47, 1, palette.GOLD, self.best_score_hint, 6);
+        font.draw_text(screen, 16, HUD_Y + 64, 1, palette.PAPER_DIM, "MULT");
+        font.draw_text(screen, 52, HUD_Y + 64, 1, palette.CREAM, "X");
+        font.draw_int(screen, 62, HUD_Y + 64, 1, palette.CREAM, self.combo_mult());
+
+        // airframe and gun
+        font.draw_text(screen, 308, HUD_Y + 9, 1, palette.PAPER_DIM, "AIRFRAME");
+        ui.bar(screen, 308, HUD_Y + 20, 238, 17, (self.hp as int), (self.max_hp as int), palette.OLIVE_LIGHT);
+        font.draw_text(screen, 308, HUD_Y + 44, 1, palette.PAPER_DIM, "GUN TEMP");
+        ui.meter(screen, 308, HUD_Y + 55, 168, 11, (self.heat as int), 100, palette.BRASS, palette.RUST);
+        if (self.overheated) {
+            font.draw_text(screen, 404, HUD_Y + 44, 1, palette.DANGER, "OVERHEAT");
+        } else {
+            font.draw_text(screen, 404, HUD_Y + 44, 1, palette.PAPER_DIM, "COOL");
+        }
+
+        // bombs and shield
+        font.draw_text(screen, 490, HUD_Y + 9, 1, palette.PAPER_DIM, "BOMBS");
+        var int b = 0;
+        while (b < 5) {
+            let int bx = 490 + b * 14;
+            if (b < self.bombs) {
+                (*screen).draw_ellipse((bx) as int32, (HUD_Y + 25) as int32, 4 as int32, 6 as int32, palette.GUNMETAL_LT);
+                (*screen).fill_rect((bx - 1) as int32, (HUD_Y + 17) as int32, 2 as int32, 3 as int32, palette.BRASS);
+            } else {
+                (*screen).draw_ellipse((bx) as int32, (HUD_Y + 25) as int32, 3 as int32, 5 as int32, palette.PANEL_DARK);
+            }
+            b = b + 1;
+        }
+        font.draw_text(screen, 490, HUD_Y + 40, 1, palette.PAPER_DIM, "SHIELD");
+        if (self.shield > 0) {
+            (*screen).draw_circle(496 as int32, (HUD_Y + 57) as int32, 7 as int32, palette.TEAL);
+            (*screen).draw_ring_alpha(496 as int32, (HUD_Y + 57) as int32, 3.0, 5.0, palette.argb(190, 200, 224, 226));
+        } else {
+            (*screen).draw_ring_alpha(496 as int32, (HUD_Y + 57) as int32, 5.0, 7.0, palette.argb(90, 120, 120, 110));
+        }
+        if (self.star_timer > 0.0) {
+            font.draw_text(screen, 516, HUD_Y + 54, 1, palette.GOLD, "STAR");
+        }
+
+        // wave and target count
+        font.draw_text(screen, 572, HUD_Y + 9, 1, palette.PAPER_DIM, "WAVE");
+        font.draw_int(screen, 572, HUD_Y + 19, 3, palette.CREAM, self.wave);
+        font.draw_text(screen, 620, HUD_Y + 20, 1, palette.PAPER_DIM, self.difficulty_label());
+        if (self.boss_active) {
+            font.draw_text(screen, 572, HUD_Y + 46, 1, palette.DANGER, "DREADNOUGHT");
+            ui.bar(screen, 572, HUD_Y + 57, 176, 12, (self.boss_hp as int), (self.boss_max_hp as int), palette.RUST_LIGHT);
+        } else {
+            var int contacts = 0;
+            var int ci = 0;
+            while (ci < MAX_ENEMIES) {
+                if (list.list_get<Enemy>(&self.enemies, ci).active) { contacts = contacts + 1; }
+                ci = ci + 1;
+            }
+            font.draw_text(screen, 572, HUD_Y + 48, 1, palette.PAPER_DIM, "CONTACTS");
+            font.draw_int_padded(screen, 636, HUD_Y + 45, 2, palette.CREAM, contacts, 2);
+            font.draw_text(screen, 572, HUD_Y + 64, 1, palette.PAPER_DIM, "COMBO");
+            font.draw_text(screen, 620, HUD_Y + 64, 1, palette.CREAM, "X");
+            font.draw_int(screen, 630, HUD_Y + 64, 1, palette.CREAM, self.combo_mult());
+        }
+
+        // contact strip
+        font.draw_text(screen, 772, HUD_Y + 9, 1, palette.PAPER_DIM, "CONTACT");
+        (*screen).fill_rect(772 as int32, (HUD_Y + 19) as int32, 172 as int32, 30 as int32, palette.PANEL_DARK);
+        (*screen).fill_rect(772 as int32, (HUD_Y + 19) as int32, 172 as int32, 1 as int32, palette.BLACK);
+        (*screen).fill_rect(772 as int32, (HUD_Y + 48) as int32, 172 as int32, 1 as int32, palette.BLACK);
+        var int tick = 0;
+        while (tick < 6) {
+            let int tx = 772 + 8 + tick * 30;
+            (*screen).fill_rect(tx as int32, (HUD_Y + 21) as int32, 1 as int32, 4 as int32, palette.mix(palette.PAPER_DIM, palette.PANEL_DARK, 90));
+            tick = tick + 1;
+        }
+        let int player_tick = 772 + 6 + ((self.px as int) * 140) / 960;
+        (*screen).fill_rect(player_tick as int32, (HUD_Y + 24) as int32, 3 as int32, 20 as int32, palette.CREAM);
+        var int ii = 0;
+        while (ii < MAX_ENEMIES) {
+            let Enemy e = list.list_get<Enemy>(&self.enemies, ii);
+            if (e.active) {
+                var int ex = 772 + 6 + ((e.x as int) * 140) / 960;
+                if (ex < 772) { ex = 772; }
+                if (ex > 938) { ex = 938; }
+                if (e.kind == KIND_BOMBER) {
+                    (*screen).fill_rect(ex as int32, (HUD_Y + 30) as int32, 4 as int32, 12 as int32, palette.RUST);
+                } else if (e.kind == KIND_FLAK) {
+                    (*screen).fill_rect(ex as int32, (HUD_Y + 38) as int32, 3 as int32, 6 as int32, palette.OLIVE_LIGHT);
+                } else {
+                    (*screen).fill_rect(ex as int32, (HUD_Y + 33) as int32, 3 as int32, 7 as int32, palette.GOLD);
+                }
+            }
+            ii = ii + 1;
+        }
+        if (self.boss_active) {
+            var int bx = 772 + 6 + (((self.boss_x as int) * 140) / 960);
+            if (bx < 772) { bx = 772; }
+            if (bx > 926) { bx = 926; }
+            (*screen).fill_rect(bx as int32, (HUD_Y + 29) as int32, 10 as int32, 14 as int32, palette.DANGER);
+        }
+        font.draw_text(screen, 772, HUD_Y + 53, 1, palette.PAPER_DIM, "FPS");
+        font.draw_int(screen, 794, HUD_Y + 53, 1, palette.PAPER_DIM, fps);
+        font.draw_text(screen, 824, HUD_Y + 53, 1, palette.PAPER_DIM, "T");
+        font.draw_clock(screen, 836, HUD_Y + 53, 1, palette.PAPER_DIM, self.run_seconds_i);
+        font.draw_text(screen, 772, HUD_Y + 66, 1, palette.PAPER_DIM, "ACC");
+        font.draw_percent(screen, 796, HUD_Y + 66, 1, palette.PAPER_DIM, self.shots_hit, self.shots_fired);
+    }
+
+    private void function draw_banner(borrow mut ptr canvas.Canvas screen) {
+        if (self.banner_timer <= 0.0) { return; }
+        let double f = self.banner_timer / self.banner_max;
+        var double alpha = 1.0;
+        if (f > 0.82) { alpha = (1.0 - f) / 0.18; }
+        if (f < 0.25) { alpha = f / 0.25; }
+        if (alpha < 0.0) { alpha = 0.0; }
+        if (alpha > 1.0) { alpha = 1.0; }
+        let int band_alpha = (alpha * 150.0) as int;
+        (*screen).fill_rect_alpha(0 as int32, 150 as int32, VIEW_W as int32, 92 as int32,
+            palette.argb(band_alpha, 34, 28, 22));
+        (*screen).fill_rect(0 as int32, 150 as int32, VIEW_W as int32, 2 as int32,
+            palette.argb((alpha * 200.0) as int, 176, 141, 74));
+        (*screen).fill_rect(0 as int32, 240 as int32, VIEW_W as int32, 2 as int32,
+            palette.argb((alpha * 200.0) as int, 176, 141, 74));
+        let uint32 ink = palette.argb((alpha * 255.0) as int, 239, 227, 200);
+        let uint32 dim = palette.argb((alpha * 220.0) as int, 201, 162, 106);
+        if (self.banner_kind == 0) {
+            let int ww = font.text_width("WAVE", 4);
+            let int total = ww + 18 + 24;
+            let int bx0 = 480 - total / 2;
+            font.draw_text(screen, bx0, 166, 4, ink, "WAVE");
+            font.draw_int_padded(screen, bx0 + ww + 18, 166, 4, ink, self.wave, 1);
+            font.draw_text_centered(screen, 480, 212, 1, dim, "ENEMY FORMATION INBOUND");
+        } else if (self.banner_kind == 1) {
+            font.draw_text_centered_shadow(screen, 480, 170, 3, ink, palette.argb(120, 30, 24, 20), "DREADNOUGHT");
+            font.draw_text_centered(screen, 480, 212, 1, dim, "HEAVY CONTACT, ALL GUNS FREE");
+        } else if (self.banner_kind == 2) {
+            font.draw_text_centered_shadow(screen, 480, 170, 3, palette.argb((alpha * 255.0) as int, 196, 106, 78),
+                palette.argb(120, 30, 24, 20), "DREADNOUGHT");
+            font.draw_text_centered(screen, 480, 212, 1, dim, "AIRSHIP ON THE HORIZON");
+        } else {
+            font.draw_text_centered_shadow(screen, 480, 170, 3, ink, palette.argb(120, 30, 24, 20), "DREADNOUGHT DOWN");
+            font.draw_text_centered(screen, 480, 212, 1, dim, "SQUADRON, REGROUP");
+        }
+    }
+
+    private void function draw_damage_edges(borrow mut ptr canvas.Canvas screen) {
+        if (self.vignette <= 0.0) { return; }
+        let int a = (self.vignette * 150.0) as int;
+        var int edge = 0;
+        while (edge < 26) {
+            let int aa = a - edge * (a / 30);
+            if (aa > 0) {
+                (*screen).fill_rect_alpha(0 as int32, edge as int32, VIEW_W as int32, 1 as int32,
+                    palette.argb(aa, 150, 42, 26));
+                (*screen).fill_rect_alpha(0 as int32, (VIEW_H - 1 - edge) as int32, VIEW_W as int32, 1 as int32,
+                    palette.argb(aa, 150, 42, 26));
+            }
+            edge = edge + 1;
+        }
+    }
+
+    public void function render(borrow mut ptr canvas.Canvas screen,
+                                borrow ptr gfx.Scenery scenery,
+                                int fps) {
+        var int sx = 0;
+        var int sy = 0;
+        if (self.shake_timer > 0.0) {
+            let double phase = self.time * 71.0;
+            sx = (math.sin(phase) * self.shake_mag) as int;
+            sy = (math.cos(phase * 1.3) * self.shake_mag * 0.7) as int;
+        }
+        scenery.draw(screen, self.scroll, self.time, sx, sy);
+        self.draw_world(screen, scenery, sx, sy);
+        self.draw_hud(screen, fps);
+        self.draw_banner(screen);
+        self.draw_damage_edges(screen);
+        if (self.flash > 0.0) {
+            let int a = (self.flash * 150.0) as int;
+            (*screen).fill_rect_alpha(0 as int32, 0 as int32, VIEW_W as int32, VIEW_H as int32,
+                palette.argb(a, 255, 238, 206));
+        }
+    }
+}

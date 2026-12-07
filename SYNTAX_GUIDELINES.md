@@ -527,7 +527,7 @@ String literals are enclosed in double quotes (`"..."`) and have type `string` (
 - `\e` and `\xNN` work in both string literals and character literals (`let string red = "\e[31mHello\x1b[0m";`).
 - Unterminated string literals emit `NRQ1007`.
 - Unknown or malformed escapes (such as `\x1` or `\xZZ`) emit `NRQ1006`.
-- String concatenation with `+` produces a `string_owned` buffer managed by CDMM:
+- String concatenation with `+` requires **both** operands to be strings (`string` or `string_owned`) and produces a `string_owned` buffer managed by CDMM. Mixing a string and a number (e.g. `"" + int_val`) is rejected with `NRQ3015` (there is no implicit numeric-to-string conversion; serialize numbers to ASCII bytes via `list.List<uint8>` + `fs.write_bytes` or `extern "C" __cdecl` `snprintf`):
 
 ```nirqoba
 int function main() {
@@ -1960,7 +1960,8 @@ int function main() {
 | `math.sqrt(x)` / `math.abs(x)` / `math.floor(x)` / `math.ceil(x)` / `math.sin(x)` / `math.cos(x)` | `double` | Hardware-lowered math intrinsics |
 | `time.now()` | `int64` | Unix epoch milliseconds |
 | `system.exit(code)` | `void` (`noreturn`) | Immediate OS process exit |
-| `file.read_text(path)` | `string` | Reads entire text file |
+| `file.read_text(path)` | `string` | Reads entire text file into a borrowed process-lifetime `string` (NOT `string_owned`) |
+| `file.read_text_owned(path)` | `string_owned` | Reads entire text file into a CDMM-owned `string_owned` |
 | `file.write_text(path, content)` | `int` | Writes/truncates file (`0` on success) |
 | `file.append_text(path, content)` | `int` | Appends to file (`0` on success) |
 | `file.exists(path)` | `bool` | Checks if path exists as a non-directory file |
@@ -2868,12 +2869,14 @@ Synchronous OS thread sleep (`time.sleep_ms(int32 ms)` backed by Win32 `Sleep`),
 <a id="s19-11"></a>
 ### 19.11 `lib/std/random.nrqba` (`import random;`)
 
-Deterministic SplitMix64 PRNG class `random.Rng` (`seed(uint64)`, `next_u64() -> uint64`, `range_int(int min, int max) -> int`, `next_double() -> double`).
+Deterministic PCG32 (XSH-RR) PRNG class `random.Rng`:
+- Constructors: `Rng.new(uint64 seed) -> Rng`, `Rng.with_stream(uint64 seed, uint64 stream) -> Rng`.
+- Methods: `next_u32() -> uint32`, `next_u64() -> uint64`, `next_int() -> int`, `range(int min_val, int max_val) -> int`, `next_double() -> double`, `next_bool() -> bool`.
 
 <a id="s19-12"></a>
 ### 19.12 `lib/std/terminal.nrqba` (`import terminal;`)
 
-Win32 Console API raw-mode controller (`terminal.Terminal`) and keyboard event wrapper (`terminal.KeyEvent`) for TUI apps and TrueColor console games (`enter_raw_mode()`, `exit_raw_mode()`, `poll_key() -> KeyEvent`, `write_ansi(string)`, cursor positioning, screen clear).
+Win32 Console API raw-mode controller (`terminal.Terminal`) and keyboard event wrapper (`terminal.KeyEvent`) for TUI apps and TrueColor console games (`Terminal.new()`, `is_tty()`, `is_raw_mode()`, `enable_raw_mode()`, `disable_raw_mode()`, `poll_key() -> KeyEvent`, `write_ansi(string)`, `clear_screen()`, `move_cursor(int32, int32)`, `set_fg_rgb(int32, int32, int32)`, `set_bg_rgb(int32, int32, int32)`, `reset_style()`, `hide_cursor()`, `show_cursor()`, `flush()`).
 
 <a id="s19-13"></a>
 ### 19.13 `lib/std/math.nrqba` (`import math;`)
@@ -2897,10 +2900,10 @@ Binary asset I/O backed by `runtime/src/fs.cpp` (`nrq_fs_read_bytes`, `nrq_fs_wr
 ### 19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation
 
 Add `win32 = { path = "<path>/lib/win32" }` to `[dependencies]` in `Nirqoba.toml` (auto-links `user32`, `kernel32`, `gdi32`, and `winmm`):
-- `lib/win32/types.nrqba` (`import types;`): Win32 x64 type aliases (`HWND`, `HDC`, `HINSTANCE`, `UINT`, `DWORD`, `WORD`, `BOOL`, `LONG`, `WPARAM`, `LPARAM`, `LRESULT`, `LPCSTR`, `LPVOID`, `WNDPROC`), message/GDI constants (`WM_DESTROY`, `WM_CLOSE`, `WM_QUIT`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`, `PM_REMOVE`, `GWLP_USERDATA`, `BI_RGB`, `DIB_RGB_COLORS`), and exact `@repr(C)` structs (`POINT` = 8B, `BITMAPINFOHEADER` = 40B, `BITMAPINFO` = 44B, `MSG` = 48B, `WNDCLASSEXA` = 80B).
-- `lib/win32/user32.nrqba` (`import user32;`): Windowing, DC, and input bindings (`GetModuleHandleA`, `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`, `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`, `DefWindowProcA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `GetWindowLongPtrA`, `SetWindowLongPtrA`, `GetAsyncKeyState`, `GetDC`, `ReleaseDC`), `VK_*` constants, and `is_key_down(int32 vk) -> bool`.
+- `lib/win32/types.nrqba` (`import types;`): Win32 x64 type aliases (`HWND`, `HDC`, `HINSTANCE`, `UINT`, `DWORD`, `WORD`, `BOOL`, `LONG`, `WPARAM`, `LPARAM`, `LRESULT`, `LPCSTR`, `LPVOID`, `WNDPROC`), message/GDI constants (`WM_DESTROY`, `WM_CLOSE`, `WM_QUIT`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`, `PM_REMOVE`, `GWLP_USERDATA`, `BI_RGB`, `DIB_RGB_COLORS`, `SRCCOPY`, `COLORONCOLOR`, `HALFTONE`), and exact `@repr(C)` structs (`POINT` = 8B, `RECT` = 16B, `BITMAPINFOHEADER` = 40B, `BITMAPINFO` = 44B, `MSG` = 48B, `WNDCLASSEXA` = 80B). Visibility (`public`/`private`) may be placed either before or after `@repr(C)`.
+- `lib/win32/user32.nrqba` (`import user32;`): Windowing, DC, and input bindings (`GetModuleHandleA`, `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`, `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`, `DefWindowProcA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `GetWindowLongPtrA`, `SetWindowLongPtrA`, `GetAsyncKeyState`, `GetDC`, `ReleaseDC`, `GetClientRect`), `VK_*` constants, and `is_key_down(int32 vk) -> bool`.
 - `lib/win32/kernel32.nrqba` (`import kernel32;`) & `lib/win32/time.nrqba` (`import time;`): `QueryPerformanceCounter`/`QueryPerformanceFrequency` wrapped by `time.Timer` (`create`, `tick_seconds`, `tick_ms`, `elapsed_seconds`, `frequency`, `reset`).
-- `lib/win32/gdi32.nrqba` (`import gdi32;`) & `lib/win32/graphics.nrqba` (`import graphics;`): `SetDIBitsToDevice` and CDMM-owned `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `resize`, `present`, `width`, `height`, `pixel_count`).
+- `lib/win32/gdi32.nrqba` (`import gdi32;`) & `lib/win32/graphics.nrqba` (`import graphics;`): `SetDIBitsToDevice`, `SetStretchBltMode`, `StretchDIBits`, and CDMM-owned `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `data`, `data_mut`, `resize`, `present`, `present_scaled`, `present_rect`, `width`, `height`, `pixel_count`).
 - `lib/win32/audio.nrqba` (`import audio;`): `winmm.dll` `PlaySoundA`, `SND_FILENAME`, `SND_ASYNC`, `SND_NODEFAULT`, `SND_LOOP`, `play_sound(string)`, `play_sound_loop(string)`, and `stop_sound()`.
 - `lib/win32/window.nrqba` (`import win32;`): `win32.window_proc` (handles `WM_DESTROY`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`) and `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`).
 

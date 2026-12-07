@@ -1,0 +1,151 @@
+module app;
+
+import env;
+import list;
+import string;
+import game;
+
+// -----------------------------------------------------------------------------
+//  HILL CLIMB  ·  entry point
+// -----------------------------------------------------------------------------
+//
+//  Flags and dispatch, nothing else. The game owns its window, its framebuffer
+//  and its loop; the hills live in `track`, the paint in `paint`, the pixels in
+//  `canvas`, the smoothing in `vector` and the car in `game`.
+
+bool function same(string a, string b) {
+    let int na = text.code_point_count(a);
+    if (na != text.code_point_count(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < na) {
+        if (text.code_point_at(a, i) != text.code_point_at(b, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function has_flag(string name) {
+    var list.List<string_owned> argv = env.args();
+    let int n = list.list_len<string_owned>(&argv);
+    var int i = 0;
+    while (i < n) {
+        if (same(string.at(&argv, i), name)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+string function flag_value(string name) {
+    var list.List<string_owned> argv = env.args();
+    let int n = list.list_len<string_owned>(&argv);
+    var int i = 0;
+    while (i < n - 1) {
+        if (same(string.at(&argv, i), name)) {
+            return string.at(&argv, i + 1);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+bool function is_number(string s) {
+    let int n = text.code_point_count(s);
+    if (n <= 0) {
+        return false;
+    }
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        if (ch < 48 || ch > 57) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+int function int_flag(string name, int fallback) {
+    let string raw = flag_value(name);
+    if (!is_number(raw)) {
+        return fallback;
+    }
+    var int value = 0;
+    var int i = 0;
+    let int n = text.code_point_count(raw);
+    while (i < n) {
+        value = value * 10 + (text.code_point_at(raw, i) - 48);
+        i = i + 1;
+    }
+    return value;
+}
+
+int function scene_flag() {
+    let string raw = flag_value("--scene");
+    if (same(raw, "menu") || same(raw, "title")) { return 0; }
+    if (same(raw, "pause")) { return 2; }
+    if (same(raw, "over")) { return 3; }
+    if (same(raw, "garage")) { return 4; }
+    if (same(raw, "help")) { return 5; }
+    if (same(raw, "play")) { return 1; }
+    return 1;
+}
+
+void function print_help() {
+    print("HILL CLIMB  ·  four hills, one garage, one tank of fuel");
+    print("");
+    print("  four tracks, five levels of engine, suspension, tyres and four wheel drive.");
+    print("  coins are worth five, air time pays by the second and a flip pays more.");
+    print("  the run ends head first, on your roof, or out of fuel at a standstill.");
+    print("");
+    print("  hillclimb                 play in a window");
+    print("  hillclimb --seed N        a specific set of hills");
+    print("  hillclimb --selftest      headless checks, exit 0 on pass");
+    print("  hillclimb --trace         distance and speed every second");
+    print("  hillclimb --seconds N     seconds to trace (20)");
+    print("  hillclimb --shot FILE     render one frame to a PPM file");
+    print("  hillclimb --scene NAME    menu, play, pause, over, garage or help");
+    print("  hillclimb --track N       track 0 to 3 for the shot (0)");
+    print("  hillclimb --ticks N       ticks simulated before the shot (240)");
+    print("  hillclimb --help          this text");
+    print("");
+    print("  in game:  RIGHT gas   LEFT brake   H help   P pause   R restart   Q quit");
+}
+
+int function main() {
+    if (has_flag("--help")) {
+        print_help();
+        return 0;
+    }
+
+    var int seed = int_flag("--seed", 0);
+    if (seed == 0) {
+        seed = (time.now() % (999983 as int64)) as int;
+    }
+
+    if (has_flag("--selftest")) {
+        return game.selftest(seed);
+    }
+    if (has_flag("--trace")) {
+        return game.trace(seed, int_flag("--seconds", 20));
+    }
+    if (has_flag("--shot")) {
+        var string path = flag_value("--shot");
+        if (text.code_point_count(path) == 0) {
+            path = "build/shot.ppm";
+        }
+        return game.shot(
+            seed,
+            scene_flag(),
+            int_flag("--ticks", 240),
+            int_flag("--track", 0),
+            path
+        );
+    }
+    return game.play(seed);
+}

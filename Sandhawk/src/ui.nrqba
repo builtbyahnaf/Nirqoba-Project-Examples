@@ -1,0 +1,195 @@
+module ui;
+
+import canvas;
+import palette;
+import font;
+
+public void function rivet(borrow mut ptr canvas.Canvas c, int x, int y, uint32 color) {
+    (*c).set_pixel(x as int32, y as int32, color);
+    (*c).set_pixel((x + 1) as int32, y as int32, color);
+    (*c).set_pixel(x as int32, (y + 1) as int32, color);
+    (*c).set_pixel((x + 1) as int32, (y + 1) as int32, palette.darken(color, 90));
+}
+
+public void function corners(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    int len, uint32 color
+) {
+    (*c).fill_rect(x as int32, y as int32, len as int32, 1 as int32, color);
+    (*c).fill_rect(x as int32, y as int32, 1 as int32, len as int32, color);
+    (*c).fill_rect((x + w - len) as int32, y as int32, len as int32, 1 as int32, color);
+    (*c).fill_rect((x + w - 1) as int32, y as int32, 1 as int32, len as int32, color);
+    (*c).fill_rect(x as int32, (y + h - 1) as int32, len as int32, 1 as int32, color);
+    (*c).fill_rect(x as int32, (y + h - len) as int32, 1 as int32, len as int32, color);
+    (*c).fill_rect((x + w - len) as int32, (y + h - 1) as int32, len as int32, 1 as int32, color);
+    (*c).fill_rect((x + w - 1) as int32, (y + h - len) as int32, 1 as int32, len as int32, color);
+}
+
+public void function panel(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    uint32 fill, uint32 accent
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, fill);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, palette.BRASS_DARK);
+    (*c).fill_rect(x as int32, (y + h - 1) as int32, w as int32, 1 as int32, palette.BLACK);
+    (*c).fill_rect(x as int32, y as int32, 1 as int32, h as int32, palette.BRASS_DARK);
+    (*c).fill_rect((x + w - 1) as int32, y as int32, 1 as int32, h as int32, palette.BLACK);
+    (*c).fill_rect((x + 2) as int32, (y + 2) as int32, (w - 4) as int32, 2 as int32, accent);
+    if (w > 12 && h > 12) {
+        rivet(c, x + 4, y + 5, palette.BRASS);
+        rivet(c, x + w - 6, y + 5, palette.BRASS);
+        rivet(c, x + 4, y + h - 7, palette.BRASS);
+        rivet(c, x + w - 6, y + h - 7, palette.BRASS);
+    }
+}
+
+public void function plate(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    uint32 fill
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, fill);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, palette.mix(fill, palette.WHITE, 28));
+    (*c).fill_rect(x as int32, (y + h - 1) as int32, w as int32, 1 as int32, palette.mix(fill, palette.BLACK, 70));
+}
+
+public void function divider(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, uint32 color
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, color);
+    (*c).fill_rect(x as int32, (y + 1) as int32, w as int32, 1 as int32, palette.PANEL_DARK);
+}
+
+// Segmented instrument bar. `warn_low` flips the colour to rust as the value falls.
+public void function bar(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    int value, int max_value,
+    uint32 fill_col
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, palette.PANEL_DARK);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, palette.BLACK);
+    let int seg_w = 7;
+    let int gap = 2;
+    var int slots = (w + gap) / (seg_w + gap);
+    if (slots < 1) { slots = 1; }
+    var int lit = 0;
+    if (max_value > 0) {
+        lit = (value * slots) / max_value;
+    }
+    if (lit < 0) { lit = 0; }
+    if (lit > slots) { lit = slots; }
+    var int i = 0;
+    while (i < slots) {
+        let int sx = x + 1 + i * (seg_w + gap);
+        if (i < lit) {
+            var uint32 col = fill_col;
+            if (i < 2) {
+                col = palette.mix(fill_col, palette.DANGER, 110);
+            }
+            (*c).fill_rect(sx as int32, (y + 1) as int32, seg_w as int32, (h - 2) as int32, col);
+            (*c).fill_rect(sx as int32, (y + 1) as int32, seg_w as int32, 1 as int32, palette.mix(col, palette.WHITE, 70));
+        } else {
+            (*c).fill_rect(sx as int32, (y + 1) as int32, seg_w as int32, (h - 2) as int32, palette.mix(palette.PANEL_DARK, palette.BLACK, 40));
+        }
+        i = i + 1;
+    }
+}
+
+public void function meter(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    int value, int max_value,
+    uint32 fill_col, uint32 over_col
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, palette.PANEL_DARK);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, palette.BLACK);
+    var int inner = 0;
+    if (max_value > 0) {
+        inner = (value * (w - 2)) / max_value;
+    }
+    if (inner < 0) { inner = 0; }
+    if (inner > w - 2) { inner = w - 2; }
+    var uint32 col = fill_col;
+    if (value * 4 > max_value * 3) {
+        col = over_col;
+    }
+    (*c).fill_rect((x + 1) as int32, (y + 1) as int32, inner as int32, (h - 2) as int32, col);
+    if (inner > 2) {
+        (*c).fill_rect((x + 1) as int32, (y + 1) as int32, inner as int32, 1 as int32, palette.mix(col, palette.WHITE, 80));
+    }
+    // tick marks
+    var int t = 1;
+    while (t < 10) {
+        let int tx = x + 1 + ((w - 2) * t) / 10;
+        (*c).fill_rect(tx as int32, (y + 1) as int32, 1 as int32, (h - 2) as int32, palette.argb(70, 20, 18, 15));
+        t = t + 1;
+    }
+}
+
+public void function menu_row(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    string label,
+    bool selected,
+    uint32 accent
+) {
+    if (selected) {
+        (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, palette.mix(palette.PANEL, accent, 46));
+        (*c).fill_rect(x as int32, y as int32, 3 as int32, h as int32, accent);
+        corners(c, x, y, w, h, 6, palette.CREAM);
+        font.draw_text_shadow(c, x + 18, y + 9, 2, palette.CREAM, palette.PANEL_DARK, label);
+        // chevron
+        (*c).fill_rect((x + w - 26) as int32, (y + h / 2 - 1) as int32, 7 as int32, 3 as int32, accent);
+        (*c).fill_rect((x + w - 22) as int32, (y + h / 2 - 5) as int32, 3 as int32, 11 as int32, accent);
+    } else {
+        (*c).fill_rect(x as int32, y as int32, w as int32, h as int32, palette.mix(palette.PANEL, palette.PANEL_LIT, 120));
+        (*c).fill_rect(x as int32, (y + h - 1) as int32, w as int32, 1 as int32, palette.INK);
+        font.draw_text(c, x + 18, y + 9, 2, palette.PAPER_DIM, label);
+    }
+}
+
+public void function badge(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y,
+    string label,
+    uint32 fill, uint32 text_col
+) {
+    let int w = font.text_width(label, 1) + 10;
+    (*c).fill_rect(x as int32, y as int32, w as int32, 13 as int32, fill);
+    (*c).fill_rect(x as int32, (y + 12) as int32, w as int32, 1 as int32, palette.BLACK);
+    font.draw_text(c, x + 5, y + 3, 1, text_col, label);
+}
+
+public void function keycap(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y,
+    string label
+) {
+    let int w = font.text_width(label, 1) + 10;
+    (*c).fill_rect(x as int32, (y + 1) as int32, w as int32, 13 as int32, palette.BLACK);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 13 as int32, palette.PAPER);
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, palette.CREAM);
+    font.draw_text(c, x + 5, y + 3, 1, palette.INK, label);
+}
+
+// Thin procedural rope border used on the title and debrief cards.
+public void function rope_border(
+    borrow mut ptr canvas.Canvas c,
+    int x, int y, int w, int h,
+    uint32 color
+) {
+    (*c).fill_rect(x as int32, y as int32, w as int32, 1 as int32, color);
+    (*c).fill_rect(x as int32, (y + h - 1) as int32, w as int32, 1 as int32, color);
+    (*c).fill_rect(x as int32, y as int32, 1 as int32, h as int32, color);
+    (*c).fill_rect((x + w - 1) as int32, y as int32, 1 as int32, h as int32, color);
+    var int i = 2;
+    while (i < w - 2) {
+        (*c).set_pixel((x + i) as int32, (y + 2) as int32, palette.mix(color, palette.BLACK, 90));
+        (*c).set_pixel((x + i + 2) as int32, (y + h - 3) as int32, palette.mix(color, palette.BLACK, 90));
+        i = i + 6;
+    }
+}

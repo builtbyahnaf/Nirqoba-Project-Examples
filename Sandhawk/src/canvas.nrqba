@@ -1,0 +1,664 @@
+module canvas;
+
+import types;
+import user32;
+import gdi32;
+import graphics;
+import list;
+import fs;
+import result;
+import palette;
+
+@repr(C)
+struct RECT {
+    public int32 left;
+    public int32 top;
+    public int32 right;
+    public int32 bottom;
+}
+
+extern "C" __stdcall types.BOOL function GetClientRect(
+    types.HWND hWnd,
+    ptr RECT lpRect
+);
+
+extern "C" __stdcall int32 function SetStretchBltMode(
+    types.HDC hdc,
+    int32 mode
+);
+
+extern "C" __stdcall int32 function StretchDIBits(
+    types.HDC hdc,
+    int32 xDest,
+    int32 yDest,
+    int32 DestWidth,
+    int32 DestHeight,
+    int32 xSrc,
+    int32 ySrc,
+    int32 SrcWidth,
+    int32 SrcHeight,
+    ptr void lpBits,
+    ptr types.BITMAPINFO lpbmi,
+    types.UINT iUsage,
+    types.DWORD rop
+);
+
+extern "C" __stdcall types.BOOL function PatBlt(
+    types.HDC hdc,
+    int32 x,
+    int32 y,
+    int32 w,
+    int32 h,
+    types.DWORD rop
+);
+
+const int32 STRETCH_HALFTONE = 4;
+const uint32 ROP_SRCCOPY = 0x00CC0020;
+const uint32 ROP_BLACKNESS = 0x00000042;
+
+// CDMM-owned 32-bit ARGB framebuffer with the primitives this game needs:
+// spans, rings, alpha blits and aspect-preserving Win32 presentation.
+public class Canvas {
+    private owned ptr uint32 pixels;
+    private int32 w;
+    private int32 h;
+
+    public static function create(int32 width, int32 height) -> Canvas {
+        var int32 cw = width;
+        var int32 ch = height;
+        if (cw < (1 as int32)) { cw = 1 as int32; }
+        if (ch < (1 as int32)) { ch = 1 as int32; }
+        let int count = (cw as int) * (ch as int);
+        var ptr uint32 block = memory.allocate<uint32>(sizeof(uint32) * count);
+        var int i = 0;
+        while (i < count) {
+            block[i] = 0 as uint32;
+            i = i + 1;
+        }
+        return Canvas { pixels: block, w: cw, h: ch };
+    }
+
+    public function width() -> int32 { return self.w; }
+    public function height() -> int32 { return self.h; }
+
+    public function clear(uint32 color) -> void {
+        let int count = (self.w as int) * (self.h as int);
+        var int i = 0;
+        while (i < count) {
+            self.pixels[i] = color;
+            i = i + 1;
+        }
+    }
+
+    public function set_pixel(int32 x, int32 y, uint32 color) -> void {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return;
+        }
+        self.pixels[(y as int) * (self.w as int) + (x as int)] = color;
+    }
+
+    public function get_pixel(int32 x, int32 y) -> uint32 {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return 0 as uint32;
+        }
+        return self.pixels[(y as int) * (self.w as int) + (x as int)];
+    }
+
+    public function blend_pixel(int32 x, int32 y, uint32 color) -> void {
+        if (x < (0 as int32) || y < (0 as int32) || x >= self.w || y >= self.h) {
+            return;
+        }
+        let int idx = (y as int) * (self.w as int) + (x as int);
+        self.pixels[idx] = graphics.blend_argb_pixel(color, self.pixels[idx]);
+    }
+
+    public function fill_rect(int32 rx, int32 ry, int32 rw, int32 rh, uint32 color) -> void {
+        if (rw <= (0 as int32) || rh <= (0 as int32)) { return; }
+        var int32 x0 = rx;
+        var int32 y0 = ry;
+        var int32 x1 = rx + rw;
+        var int32 y1 = ry + rh;
+        if (x0 < (0 as int32)) { x0 = 0 as int32; }
+        if (y0 < (0 as int32)) { y0 = 0 as int32; }
+        if (x1 > self.w) { x1 = self.w; }
+        if (y1 > self.h) { y1 = self.h; }
+        var int32 y = y0;
+        while (y < y1) {
+            let int row = (y as int) * (self.w as int);
+            var int32 x = x0;
+            while (x < x1) {
+                self.pixels[row + (x as int)] = color;
+                x = x + (1 as int32);
+            }
+            y = y + (1 as int32);
+        }
+    }
+
+    public function fill_rect_alpha(int32 rx, int32 ry, int32 rw, int32 rh, uint32 color) -> void {
+        if (rw <= (0 as int32) || rh <= (0 as int32)) { return; }
+        var int32 x0 = rx;
+        var int32 y0 = ry;
+        var int32 x1 = rx + rw;
+        var int32 y1 = ry + rh;
+        if (x0 < (0 as int32)) { x0 = 0 as int32; }
+        if (y0 < (0 as int32)) { y0 = 0 as int32; }
+        if (x1 > self.w) { x1 = self.w; }
+        if (y1 > self.h) { y1 = self.h; }
+        var int32 y = y0;
+        while (y < y1) {
+            let int row = (y as int) * (self.w as int);
+            var int32 x = x0;
+            while (x < x1) {
+                let int idx = row + (x as int);
+                self.pixels[idx] = graphics.blend_argb_pixel(color, self.pixels[idx]);
+                x = x + (1 as int32);
+            }
+            y = y + (1 as int32);
+        }
+    }
+
+    // Vertical span, clipped. Used by the dune renderer for each column.
+    public function fill_span(int32 x, int32 y0, int32 y1, uint32 color) -> void {
+        if (x < (0 as int32) || x >= self.w) { return; }
+        var int32 a = y0;
+        var int32 b = y1;
+        if (a < (0 as int32)) { a = 0 as int32; }
+        if (b > self.h) { b = self.h; }
+        let int col = x as int;
+        var int32 y = a;
+        while (y < b) {
+            self.pixels[(y as int) * (self.w as int) + col] = color;
+            y = y + (1 as int32);
+        }
+    }
+
+    public function fill_span_alpha(int32 x, int32 y0, int32 y1, uint32 color) -> void {
+        if (x < (0 as int32) || x >= self.w) { return; }
+        var int32 a = y0;
+        var int32 b = y1;
+        if (a < (0 as int32)) { a = 0 as int32; }
+        if (b > self.h) { b = self.h; }
+        let int col = x as int;
+        var int32 y = a;
+        while (y < b) {
+            let int idx = (y as int) * (self.w as int) + col;
+            self.pixels[idx] = graphics.blend_argb_pixel(color, self.pixels[idx]);
+            y = y + (1 as int32);
+        }
+    }
+
+    public function draw_circle(int32 cx, int32 cy, int32 radius, uint32 color) -> void {
+        if (radius <= (0 as int32)) { return; }
+        let int r2 = (radius as int) * (radius as int);
+        var int32 dy = (0 as int32) - radius;
+        while (dy <= radius) {
+            let int32 py = cy + dy;
+            let int dy2 = (dy as int) * (dy as int);
+            let int row = (py as int) * (self.w as int);
+            var int32 dx = (0 as int32) - radius;
+            while (dx <= radius) {
+                let int32 px = cx + dx;
+                if (px >= (0 as int32) && px < self.w && py >= (0 as int32) && py < self.h) {
+                    if ((dx as int) * (dx as int) + dy2 <= r2) {
+                        self.pixels[row + (px as int)] = color;
+                    }
+                }
+                dx = dx + (1 as int32);
+            }
+            dy = dy + (1 as int32);
+        }
+    }
+
+    public function draw_ellipse(int32 cx, int32 cy, int32 rx, int32 ry, uint32 color) -> void {
+        if (rx <= (0 as int32) || ry <= (0 as int32)) { return; }
+        let int rx2 = (rx as int) * (rx as int);
+        let int ry2 = (ry as int) * (ry as int);
+        var int32 dy = (0 as int32) - ry;
+        while (dy <= ry) {
+            let int32 py = cy + dy;
+            let int dy2 = (dy as int) * (dy as int);
+            let int row = (py as int) * (self.w as int);
+            var int32 dx = (0 as int32) - rx;
+            while (dx <= rx) {
+                let int32 px = cx + dx;
+                if (px >= (0 as int32) && px < self.w && py >= (0 as int32) && py < self.h) {
+                    if ((dx as int) * (dx as int) * ry2 + dy2 * rx2 <= rx2 * ry2) {
+                        self.pixels[row + (px as int)] = color;
+                    }
+                }
+                dx = dx + (1 as int32);
+            }
+            dy = dy + (1 as int32);
+        }
+    }
+
+    public function draw_ellipse_alpha(int32 cx, int32 cy, int32 rx, int32 ry, uint32 color) -> void {
+        if (rx <= (0 as int32) || ry <= (0 as int32)) { return; }
+        let int rx2 = (rx as int) * (rx as int);
+        let int ry2 = (ry as int) * (ry as int);
+        var int32 dy = (0 as int32) - ry;
+        while (dy <= ry) {
+            let int32 py = cy + dy;
+            let int dy2 = (dy as int) * (dy as int);
+            let int row = (py as int) * (self.w as int);
+            var int32 dx = (0 as int32) - rx;
+            while (dx <= rx) {
+                let int32 px = cx + dx;
+                if (px >= (0 as int32) && px < self.w && py >= (0 as int32) && py < self.h) {
+                    if ((dx as int) * (dx as int) * ry2 + dy2 * rx2 <= rx2 * ry2) {
+                        let int idx = row + (px as int);
+                        self.pixels[idx] = graphics.blend_argb_pixel(color, self.pixels[idx]);
+                    }
+                }
+                dx = dx + (1 as int32);
+            }
+            dy = dy + (1 as int32);
+        }
+    }
+
+    public function draw_ring_alpha(int32 cx, int32 cy, double inner, double outer, uint32 color) -> void {
+        if (outer <= 0.0 || inner < 0.0 || inner > outer) { return; }
+        let int rad = (outer + 1.0) as int;
+        let double in2 = inner * inner;
+        let double out2 = outer * outer;
+        var int min_x = (cx as int) - rad;
+        var int max_x = (cx as int) + rad;
+        var int min_y = (cy as int) - rad;
+        var int max_y = (cy as int) + rad;
+        if (min_x < 0) { min_x = 0; }
+        if (min_y < 0) { min_y = 0; }
+        if (max_x >= (self.w as int)) { max_x = (self.w as int) - 1; }
+        if (max_y >= (self.h as int)) { max_y = (self.h as int) - 1; }
+        var int py = min_y;
+        while (py <= max_y) {
+            let double dy = (py - (cy as int)) as double;
+            let double dy2 = dy * dy;
+            var int px = min_x;
+            while (px <= max_x) {
+                let double dx = (px - (cx as int)) as double;
+                let double d2 = dx * dx + dy2;
+                if (d2 >= in2 && d2 <= out2) {
+                    let int idx = py * (self.w as int) + px;
+                    self.pixels[idx] = graphics.blend_argb_pixel(color, self.pixels[idx]);
+                }
+                px = px + 1;
+            }
+            py = py + 1;
+        }
+    }
+
+    public function draw_line(int32 x0, int32 y0, int32 x1, int32 y1, uint32 color) -> void {
+        var int32 ax = x0;
+        var int32 ay = y0;
+        let int32 dx = if_abs(x1 - x0);
+        let int32 dy = if_abs(y1 - y0);
+        var int32 sx = 1 as int32;
+        var int32 sy = 1 as int32;
+        if (x0 >= x1) { sx = (0 as int32) - (1 as int32); }
+        if (y0 >= y1) { sy = (0 as int32) - (1 as int32); }
+        var int32 err = dx - dy;
+        while (true) {
+            self.set_pixel(ax, ay, color);
+            if (ax == x1 && ay == y1) { break; }
+            let int32 e2 = err * (2 as int32);
+            if (e2 > (0 as int32) - dy) {
+                err = err - dy;
+                ax = ax + sx;
+            }
+            if (e2 < dx) {
+                err = err + dx;
+                ay = ay + sy;
+            }
+        }
+    }
+
+    public function draw_line_alpha(int32 x0, int32 y0, int32 x1, int32 y1, uint32 color) -> void {
+        var int32 ax = x0;
+        var int32 ay = y0;
+        let int32 dx = if_abs(x1 - x0);
+        let int32 dy = if_abs(y1 - y0);
+        var int32 sx = 1 as int32;
+        var int32 sy = 1 as int32;
+        if (x0 >= x1) { sx = (0 as int32) - (1 as int32); }
+        if (y0 >= y1) { sy = (0 as int32) - (1 as int32); }
+        var int32 err = dx - dy;
+        while (true) {
+            self.blend_pixel(ax, ay, color);
+            if (ax == x1 && ay == y1) { break; }
+            let int32 e2 = err * (2 as int32);
+            if (e2 > (0 as int32) - dy) {
+                err = err - dy;
+                ax = ax + sx;
+            }
+            if (e2 < dx) {
+                err = err + dx;
+                ay = ay + sy;
+            }
+        }
+    }
+
+    public function blit_alpha(borrow ptr Canvas source, int dest_x, int dest_y) -> void {
+        let int src_w = (*source).w as int;
+        let int src_h = (*source).h as int;
+        let int dst_w = self.w as int;
+        let int dst_h = self.h as int;
+        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) { return; }
+        var int src_x0 = 0;
+        var int src_y0 = 0;
+        var int dst_x0 = dest_x;
+        var int dst_y0 = dest_y;
+        var int copy_w = src_w;
+        var int copy_h = src_h;
+        if (dst_x0 < 0) {
+            src_x0 = 0 - dst_x0;
+            copy_w = copy_w + dst_x0;
+            dst_x0 = 0;
+        }
+        if (dst_y0 < 0) {
+            src_y0 = 0 - dst_y0;
+            copy_h = copy_h + dst_y0;
+            dst_y0 = 0;
+        }
+        if (dst_x0 + copy_w > dst_w) { copy_w = dst_w - dst_x0; }
+        if (dst_y0 + copy_h > dst_h) { copy_h = dst_h - dst_y0; }
+        if (copy_w <= 0 || copy_h <= 0) { return; }
+        var int row = 0;
+        while (row < copy_h) {
+            let int src_row = (src_y0 + row) * src_w + src_x0;
+            let int dst_row = (dst_y0 + row) * dst_w + dst_x0;
+            var int col = 0;
+            while (col < copy_w) {
+                let uint32 src_px = (*source).pixels[src_row + col];
+                let uint32 alpha = (src_px >> (24 as uint32)) & (255 as uint32);
+                if (alpha == (255 as uint32)) {
+                    self.pixels[dst_row + col] = src_px;
+                } else if (alpha > (0 as uint32)) {
+                    self.pixels[dst_row + col] = graphics.blend_argb_pixel(src_px, self.pixels[dst_row + col]);
+                }
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+
+    // Nearest-neighbour integer scale, used for poster-sized sprite shots.
+    public canvas.Canvas function scaled(int factor) {
+        var int f = factor;
+        if (f < 1) { f = 1; }
+        let int32 nw = self.w * (f as int32);
+        let int32 nh = self.h * (f as int32);
+        let int count = (nw as int) * (nh as int);
+        var ptr uint32 block = memory.allocate<uint32>(sizeof(uint32) * count);
+        let int src_w = self.w as int;
+        var int y = 0;
+        while (y < (nh as int)) {
+            let int sy = y / f * src_w;
+            var int x = 0;
+            while (x < (nw as int)) {
+                let int sx = x / f;
+                block[y * (nw as int) + x] = self.pixels[sy + sx];
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        return Canvas { pixels: block, w: nw, h: nh };
+    }
+
+    // Opaque copy for backdrops that entirely cover the destination.
+    public function blit_copy(borrow ptr Canvas source, int dest_x, int dest_y) -> void {
+        let int src_w = (*source).w as int;
+        let int src_h = (*source).h as int;
+        let int dst_w = self.w as int;
+        let int dst_h = self.h as int;
+        var int src_x0 = 0;
+        var int src_y0 = 0;
+        var int dst_x0 = dest_x;
+        var int dst_y0 = dest_y;
+        var int copy_w = src_w;
+        var int copy_h = src_h;
+        if (dst_x0 < 0) {
+            src_x0 = 0 - dst_x0;
+            copy_w = copy_w + dst_x0;
+            dst_x0 = 0;
+        }
+        if (dst_y0 < 0) {
+            src_y0 = 0 - dst_y0;
+            copy_h = copy_h + dst_y0;
+            dst_y0 = 0;
+        }
+        if (dst_x0 + copy_w > dst_w) { copy_w = dst_w - dst_x0; }
+        if (dst_y0 + copy_h > dst_h) { copy_h = dst_h - dst_y0; }
+        if (copy_w <= 0 || copy_h <= 0) { return; }
+        var int row = 0;
+        while (row < copy_h) {
+            let int src_row = (src_y0 + row) * src_w + src_x0;
+            let int dst_row = (dst_y0 + row) * dst_w + dst_x0;
+            var int col = 0;
+            while (col < copy_w) {
+                self.pixels[dst_row + col] = (*source).pixels[src_row + col];
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+
+    // Blit a sprite, pushing its opaque pixels toward `tint` by `amount` (0..255).
+    public function blit_tint(borrow ptr Canvas source, int dest_x, int dest_y, uint32 tint, int amount) -> void {
+        let int src_w = (*source).w as int;
+        let int src_h = (*source).h as int;
+        let int dst_w = self.w as int;
+        let int dst_h = self.h as int;
+        if (amount <= 0) {
+            self.blit_alpha(source, dest_x, dest_y);
+            return;
+        }
+        var int row = 0;
+        while (row < src_h) {
+            let int py = dest_y + row;
+            if (py >= 0 && py < dst_h) {
+                var int col = 0;
+                while (col < src_w) {
+                    let int px = dest_x + col;
+                    if (px >= 0 && px < dst_w) {
+                        let uint32 src_px = (*source).pixels[row * src_w + col];
+                        let uint32 alpha = (src_px >> (24 as uint32)) & (255 as uint32);
+                        if (alpha > (0 as uint32)) {
+                            let uint32 lit = palette.mix(src_px, tint, amount);
+                            let int idx = py * dst_w + px;
+                            self.pixels[idx] = graphics.blend_argb_pixel(lit, self.pixels[idx]);
+                        }
+                    }
+                    col = col + 1;
+                }
+            }
+            row = row + 1;
+        }
+    }
+
+    public function dim(int amount) -> void {
+        if (amount <= 0) { return; }
+        var int dark = amount;
+        if (dark > 255) { dark = 255; }
+        let int keep = 255 - dark;
+        let int count = (self.w as int) * (self.h as int);
+        var int i = 0;
+        while (i < count) {
+            let uint32 px = self.pixels[i];
+            let int r = ((px >> (16 as uint32)) & (255 as uint32)) as int;
+            let int g = ((px >> (8 as uint32)) & (255 as uint32)) as int;
+            let int b = (px & (255 as uint32)) as int;
+            self.pixels[i] = palette.rgb(r * keep / 255, g * keep / 255, b * keep / 255);
+            i = i + 1;
+        }
+    }
+
+    public function present_scaled(types.HWND hwnd) -> int32 {
+        if (hwnd == nullptr) { return 0 as int32; }
+        var RECT rc = RECT { left: 0 as int32, top: 0 as int32, right: 0 as int32, bottom: 0 as int32 };
+        if (GetClientRect(hwnd, &rc) == (0 as types.BOOL)) { return 0 as int32; }
+        let int cw = (rc.right - rc.left) as int;
+        let int ch = (rc.bottom - rc.top) as int;
+        if (cw <= 0 || ch <= 0) { return 0 as int32; }
+        let types.HDC hdc = user32.GetDC(hwnd);
+        if (hdc == nullptr) { return 0 as int32; }
+        let int sw = self.w as int;
+        let int sh = self.h as int;
+        var int dst_x = 0;
+        var int dst_y = 0;
+        var int dst_w = cw;
+        var int dst_h = ch;
+        if (cw * sh > ch * sw) {
+            dst_h = ch;
+            dst_w = (ch * sw) / sh;
+            dst_x = (cw - dst_w) / 2;
+            if (dst_x > 0) {
+                PatBlt(hdc, 0 as int32, 0 as int32, dst_x as int32, ch as int32, ROP_BLACKNESS as types.DWORD);
+            }
+            let int right_x = dst_x + dst_w;
+            if (right_x < cw) {
+                PatBlt(hdc, right_x as int32, 0 as int32, (cw - right_x) as int32, ch as int32, ROP_BLACKNESS as types.DWORD);
+            }
+        } else if (cw * sh < ch * sw) {
+            dst_w = cw;
+            dst_h = (cw * sh) / sw;
+            dst_y = (ch - dst_h) / 2;
+            if (dst_y > 0) {
+                PatBlt(hdc, 0 as int32, 0 as int32, cw as int32, dst_y as int32, ROP_BLACKNESS as types.DWORD);
+            }
+            let int bot_y = dst_y + dst_h;
+            if (bot_y < ch) {
+                PatBlt(hdc, 0 as int32, bot_y as int32, cw as int32, (ch - bot_y) as int32, ROP_BLACKNESS as types.DWORD);
+            }
+        }
+        var types.BITMAPINFO bmi = types.BITMAPINFO {
+            bmiHeader: types.BITMAPINFOHEADER {
+                biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
+                biWidth: self.w as types.LONG,
+                biHeight: ((0 as int32) - self.h) as types.LONG,
+                biPlanes: 1 as types.WORD,
+                biBitCount: 32 as types.WORD,
+                biCompression: types.BI_RGB,
+                biSizeImage: 0 as types.DWORD,
+                biXPelsPerMeter: 0 as types.LONG,
+                biYPelsPerMeter: 0 as types.LONG,
+                biClrUsed: 0 as types.DWORD,
+                biClrImportant: 0 as types.DWORD
+            },
+            bmiColors: 0 as types.DWORD
+        };
+        var int32 lines = 0 as int32;
+        if (dst_w == sw && dst_h == sh) {
+            lines = gdi32.SetDIBitsToDevice(
+                hdc,
+                dst_x as int32,
+                dst_y as int32,
+                self.w as types.DWORD,
+                self.h as types.DWORD,
+                0 as int32,
+                0 as int32,
+                0 as types.UINT,
+                self.h as types.UINT,
+                &self.pixels[0],
+                &bmi,
+                types.DIB_RGB_COLORS
+            );
+        } else {
+            SetStretchBltMode(hdc, STRETCH_HALFTONE);
+            lines = StretchDIBits(
+                hdc,
+                dst_x as int32,
+                dst_y as int32,
+                dst_w as int32,
+                dst_h as int32,
+                0 as int32,
+                0 as int32,
+                self.w,
+                self.h,
+                &self.pixels[0],
+                &bmi,
+                types.DIB_RGB_COLORS,
+                ROP_SRCCOPY as types.DWORD
+            );
+        }
+        user32.ReleaseDC(hwnd, hdc);
+        return lines;
+    }
+
+    // Uncompressed 24-bit BMP writer for headless screenshots.
+    public function save_bmp(string path) -> bool {
+        let int w = self.w as int;
+        let int h = self.h as int;
+        let int row_raw = w * 3;
+        let int pad = (4 - (row_raw % 4)) % 4;
+        let int row_bytes = row_raw + pad;
+        let int data_bytes = row_bytes * h;
+        var list.List<uint8> buf = list.list_new<uint8>(54 + data_bytes);
+        push_tag(&buf, 66, 77);
+        push_u32_le(&buf, 54 + data_bytes);
+        push_u16_le(&buf, 0);
+        push_u16_le(&buf, 0);
+        push_u32_le(&buf, 54);
+        push_u32_le(&buf, 40);
+        push_u32_le(&buf, w);
+        push_u32_le(&buf, h);
+        push_u16_le(&buf, 1);
+        push_u16_le(&buf, 24);
+        push_u32_le(&buf, 0);
+        push_u32_le(&buf, data_bytes);
+        push_u32_le(&buf, 2835);
+        push_u32_le(&buf, 2835);
+        push_u32_le(&buf, 0);
+        push_u32_le(&buf, 0);
+        var int y = h - 1;
+        while (y >= 0) {
+            var int x = 0;
+            while (x < w) {
+                let uint32 px = self.pixels[y * w + x];
+                list.list_push<uint8>(&buf, (px & (255 as uint32)) as uint8);
+                list.list_push<uint8>(&buf, ((px >> (8 as uint32)) & (255 as uint32)) as uint8);
+                list.list_push<uint8>(&buf, ((px >> (16 as uint32)) & (255 as uint32)) as uint8);
+                x = x + 1;
+            }
+            var int p = 0;
+            while (p < pad) {
+                list.list_push<uint8>(&buf, 0 as uint8);
+                p = p + 1;
+            }
+            y = y - 1;
+        }
+        let result.Result<int, int> written = fs.write_bytes(path, &buf);
+        switch (written) {
+            case Result.Ok(int n): {
+                return true;
+            }
+            case Result.Err(int e): {
+                return false;
+            }
+        }
+        return false;
+    }
+}
+
+int32 function if_abs(int32 v) {
+    if (v < (0 as int32)) {
+        return (0 as int32) - v;
+    }
+    return v;
+}
+
+void function push_u16_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+}
+
+void function push_u32_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 16) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 24) & 255) as uint8);
+}
+
+void function push_tag(borrow mut ptr list.List<uint8> buf, int a, int b) {
+    list.list_push<uint8>(buf, a as uint8);
+    list.list_push<uint8>(buf, b as uint8);
+}

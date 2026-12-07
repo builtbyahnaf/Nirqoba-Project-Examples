@@ -1,0 +1,692 @@
+module screens;
+
+import canvas;
+import palette;
+import font;
+import ui;
+import gfx;
+import art;
+import db;
+import game;
+import math;
+
+public const int SCREEN_TITLE = 0;
+public const int SCREEN_HANGAR = 1;
+public const int SCREEN_RECORDS = 2;
+public const int SCREEN_FLYING = 3;
+public const int SCREEN_PAUSED = 4;
+public const int SCREEN_DEBRIEF = 5;
+
+public const int MENU_FLY = 0;
+public const int MENU_HANGAR = 1;
+public const int MENU_RECORDS = 2;
+public const int MENU_EXIT = 3;
+
+public const int PAUSE_RESUME = 0;
+public const int PAUSE_RESTART = 1;
+public const int PAUSE_TITLE = 2;
+
+public const int DEBRIEF_RETRY = 0;
+public const int DEBRIEF_HANGAR = 1;
+public const int DEBRIEF_TITLE = 2;
+
+// One frame of keyboard state, sampled in main. Edge flags are true only on the
+// frame a key went down, which is what menus and one-shot actions want.
+struct Input {
+    public bool up;
+    public bool down;
+    public bool left;
+    public bool right;
+    public bool fire;
+    public bool confirm;
+    public bool back;
+    public bool roll_edge;
+    public bool bomb_edge;
+    public bool up_edge;
+    public bool down_edge;
+    public bool left_edge;
+    public bool right_edge;
+}
+
+public class Screens {
+    public int state;
+    public bool quit_requested;
+    public int menu_index;
+    public int difficulty;
+    public int pause_index;
+    public int debrief_index;
+    public int record_scroll;
+
+    // Last sortie, copied out of the live run so the debrief card stays stable.
+    public int run_score;
+    public int run_wave;
+    public int run_kills;
+    public int run_shots;
+    public int run_hits;
+    public int run_bombs;
+    public int run_seconds;
+    public int run_combo;
+    public int run_rank;
+    public bool run_is_best;
+
+    private db.ScoreBook book;
+    private game.Game flight;
+    private canvas.Canvas hero;
+    private canvas.Canvas hero_small;
+    private double title_scroll;
+    private double title_time;
+    private double intro_timer;
+
+    public static function create(uint64 seed) -> Screens {
+        var canvas.Canvas hero_raw = art.bake_player_dive();
+        var canvas.Canvas hero_big = hero_raw.scaled(4);
+        return Screens {
+            state: SCREEN_TITLE,
+            quit_requested: false,
+            menu_index: 0,
+            difficulty: 1,
+            pause_index: 0,
+            debrief_index: 0,
+            record_scroll: 0,
+            run_score: 0,
+            run_wave: 0,
+            run_kills: 0,
+            run_shots: 0,
+            run_hits: 0,
+            run_bombs: 0,
+            run_seconds: 0,
+            run_combo: 0,
+            run_rank: 0,
+            run_is_best: false,
+            book: db.ScoreBook.open(),
+            flight: game.Game.create(1, seed),
+            hero: hero_big,
+            hero_small: art.bake_player_level(),
+            title_scroll: 0.0,
+            title_time: 0.0,
+            intro_timer: 0.0
+        };
+    }
+
+    public function best_score() -> int {
+        return self.book.best_score();
+    }
+
+    private function difficulty_name() -> string {
+        if (self.difficulty == 0) { return "CADET"; }
+        if (self.difficulty == 2) { return "VETERAN"; }
+        return "ACE";
+    }
+
+    private function start_flight() -> void {
+        self.flight.difficulty = self.difficulty;
+        self.flight.best_score_hint = self.book.best_score();
+        self.flight.start_run();
+        self.state = SCREEN_FLYING;
+        self.pause_index = 0;
+        self.intro_timer = 0.0;
+    }
+
+    private function finish_run() -> void {
+        self.run_score = self.flight.score;
+        self.run_wave = self.flight.wave;
+        self.run_kills = self.flight.kills;
+        self.run_shots = self.flight.shots_fired;
+        self.run_hits = self.flight.shots_hit;
+        self.run_bombs = self.flight.bombs_used;
+        self.run_seconds = self.flight.run_seconds_i;
+        self.run_combo = self.flight.max_combo;
+        let int prior_best = self.book.best_score();
+        self.run_rank = self.book.add_run(
+            self.run_score,
+            self.run_wave,
+            self.run_kills,
+            self.run_shots,
+            self.run_hits,
+            self.run_bombs,
+            self.run_seconds,
+            self.run_combo,
+            self.difficulty
+        );
+        self.run_is_best = self.run_score > prior_best;
+        self.state = SCREEN_DEBRIEF;
+        self.debrief_index = 0;
+    }
+
+    public void function update(double dt, Input keys, borrow ptr gfx.Scenery scenery) {
+        if (dt > 0.05) { dt = 0.05; }
+        self.title_time = self.title_time + dt;
+        if (self.state == SCREEN_TITLE) {
+            self.title_scroll = self.title_scroll + 34.0 * dt;
+            self.update_title(keys);
+        } else if (self.state == SCREEN_HANGAR) {
+            if (keys.back || keys.confirm) {
+                self.state = SCREEN_TITLE;
+            }
+        } else if (self.state == SCREEN_RECORDS) {
+            self.update_records(keys);
+        } else if (self.state == SCREEN_FLYING) {
+            if (keys.back) {
+                self.state = SCREEN_PAUSED;
+                self.pause_index = 0;
+                return;
+            }
+            self.intro_timer = self.intro_timer + dt;
+            self.flight.update(
+                dt,
+                keys.up,
+                keys.down,
+                keys.left,
+                keys.right,
+                keys.fire,
+                keys.roll_edge,
+                keys.bomb_edge,
+                scenery
+            );
+            if (self.flight.run_over) {
+                self.finish_run();
+            }
+        } else if (self.state == SCREEN_PAUSED) {
+            self.update_pause(keys);
+        } else if (self.state == SCREEN_DEBRIEF) {
+            self.update_debrief(keys);
+        }
+    }
+
+    private void function update_title(Input keys) {
+        if (keys.up_edge) {
+            self.menu_index = self.menu_index - 1;
+            if (self.menu_index < 0) { self.menu_index = 3; }
+        }
+        if (keys.down_edge) {
+            self.menu_index = self.menu_index + 1;
+            if (self.menu_index > 3) { self.menu_index = 0; }
+        }
+        if (keys.left_edge && self.difficulty > 0) {
+            self.difficulty = self.difficulty - 1;
+        }
+        if (keys.right_edge && self.difficulty < 2) {
+            self.difficulty = self.difficulty + 1;
+        }
+        if (keys.confirm) {
+            if (self.menu_index == MENU_FLY) {
+                self.start_flight();
+            } else if (self.menu_index == MENU_HANGAR) {
+                self.state = SCREEN_HANGAR;
+            } else if (self.menu_index == MENU_RECORDS) {
+                self.record_scroll = 0;
+                self.state = SCREEN_RECORDS;
+            } else {
+                self.quit_requested = true;
+            }
+        }
+    }
+
+    private void function update_records(Input keys) {
+        let int rows = self.book.count();
+        var int max_scroll = rows - 9;
+        if (max_scroll < 0) { max_scroll = 0; }
+        if (keys.up_edge && self.record_scroll > 0) {
+            self.record_scroll = self.record_scroll - 1;
+        }
+        if (keys.down_edge && self.record_scroll < max_scroll) {
+            self.record_scroll = self.record_scroll + 1;
+        }
+        if (keys.back || keys.confirm) {
+            self.state = SCREEN_TITLE;
+        }
+    }
+
+    private void function update_pause(Input keys) {
+        if (keys.up_edge) {
+            self.pause_index = self.pause_index - 1;
+            if (self.pause_index < 0) { self.pause_index = 2; }
+        }
+        if (keys.down_edge) {
+            self.pause_index = self.pause_index + 1;
+            if (self.pause_index > 2) { self.pause_index = 0; }
+        }
+        if (keys.back) {
+            self.state = SCREEN_FLYING;
+            return;
+        }
+        if (keys.confirm) {
+            if (self.pause_index == PAUSE_RESUME) {
+                self.state = SCREEN_FLYING;
+            } else if (self.pause_index == PAUSE_RESTART) {
+                self.start_flight();
+            } else {
+                self.state = SCREEN_TITLE;
+                self.menu_index = 0;
+            }
+        }
+    }
+
+    private void function update_debrief(Input keys) {
+        if (keys.up_edge) {
+            self.debrief_index = self.debrief_index - 1;
+            if (self.debrief_index < 0) { self.debrief_index = 2; }
+        }
+        if (keys.down_edge) {
+            self.debrief_index = self.debrief_index + 1;
+            if (self.debrief_index > 2) { self.debrief_index = 0; }
+        }
+        if (keys.confirm) {
+            if (self.debrief_index == DEBRIEF_RETRY) {
+                self.start_flight();
+            } else if (self.debrief_index == DEBRIEF_HANGAR) {
+                self.state = SCREEN_HANGAR;
+            } else {
+                self.state = SCREEN_TITLE;
+                self.menu_index = 0;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- rendering
+
+    public void function render(borrow mut ptr canvas.Canvas screen, int fps, borrow ptr gfx.Scenery scenery) {
+        if (self.state == SCREEN_TITLE) {
+            self.render_title(screen, scenery);
+        } else if (self.state == SCREEN_HANGAR) {
+            self.render_hangar(screen, scenery);
+        } else if (self.state == SCREEN_RECORDS) {
+            self.render_records(screen, scenery);
+        } else if (self.state == SCREEN_FLYING) {
+            self.flight.render(screen, scenery, fps);
+        } else if (self.state == SCREEN_PAUSED) {
+            self.flight.render(screen, scenery, fps);
+            self.render_pause(screen);
+        } else {
+            self.flight.render(screen, scenery, fps);
+            self.render_debrief(screen);
+        }
+    }
+
+    private void function paint_backdrop(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
+        scenery.draw(screen, self.title_scroll, self.title_time, 0, 0);
+        // Close the composition with a dark ground band under the dunes.
+        var int y = 470;
+        while (y < 600) {
+            let double t = ((y - 470) as double) / 130.0;
+            let uint32 col = palette.mix(palette.UMBER_DARK, palette.PANEL_DARK, (t * 220.0) as int);
+            (*screen).fill_rect(0 as int32, y as int32, 960 as int32, 1 as int32, col);
+            y = y + 1;
+        }
+        (*screen).fill_rect(0 as int32, 470 as int32, 960 as int32, 1 as int32, palette.BRASS_DARK);
+        (*screen).fill_rect(0 as int32, 471 as int32, 960 as int32, 1 as int32, palette.mix(palette.BRASS_DARK, palette.BLACK, 80));
+    }
+
+    private void function render_title(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
+        self.paint_backdrop(screen, scenery);
+
+        // Distant escort flight for a little life.
+        let int escort_x = 120 + (((self.title_time * 16.0) as int) % 700);
+        let int escort_y = 120 + ((math.sin(self.title_time * 1.1) * 10.0) as int);
+        (*screen).blit_alpha(&self.hero_small, escort_x + 44, escort_y + 26);
+        (*screen).blit_alpha(&self.hero_small, escort_x, escort_y);
+
+        font.draw_text_centered_shadow(screen, 480, 40, 7, palette.CREAM,
+            palette.mix(palette.PANEL_DARK, palette.BLACK, 60), "SANDHAWK");
+        font.draw_text_centered(screen, 480, 94, 2, palette.PAPER_DIM, "DESERT AIR PATROL");
+        (*screen).fill_rect(346 as int32, 120 as int32, 268 as int32, 1 as int32, palette.BRASS_DARK);
+
+        // Poster aircraft, banking.
+        (*screen).blit_alpha(&self.hero, 556, 132);
+        (*screen).draw_ellipse_alpha(660 as int32, 318 as int32, 120 as int32, 12 as int32,
+            palette.argb(48, 42, 28, 18));
+
+        // Menu card.
+        let int mx = 92;
+        let int my = 322;
+        let int mw = 392;
+        let int mh = 244;
+        ui.panel(screen, mx, my, mw, mh, palette.mix(palette.PANEL, palette.UMBER_DARK, 40), palette.BRASS_DARK);
+        font.draw_text(screen, mx + 16, my + 10, 2, palette.CREAM, "FLIGHT DESK");
+
+        // Difficulty selector.
+        font.draw_text(screen, mx + 16, my + 38, 1, palette.PAPER_DIM, "DIFFICULTY");
+        (*screen).fill_rect((mx + 116) as int32, (my + 34) as int32, 244 as int32, 18 as int32, palette.PANEL_DARK);
+        font.draw_text_centered(screen, mx + 238, my + 38, 2, palette.GOLD, self.difficulty_name());
+        // arrows
+        (*screen).fill_rect((mx + 122) as int32, (my + 41) as int32, 7 as int32, 3 as int32, palette.PAPER_DIM);
+        (*screen).fill_rect((mx + 124) as int32, (my + 39) as int32, 3 as int32, 7 as int32, palette.PAPER_DIM);
+        (*screen).fill_rect((mx + 348) as int32, (my + 41) as int32, 7 as int32, 3 as int32, palette.PAPER_DIM);
+        (*screen).fill_rect((mx + 350) as int32, (my + 39) as int32, 3 as int32, 7 as int32, palette.PAPER_DIM);
+
+        // Menu rows.
+        let int row_w = mw - 32;
+        let int row_h = 36;
+        var int i = 0;
+        while (i < 4) {
+            let int ry = my + 62 + i * 44;
+            var string label = "FLY MISSION";
+            if (i == MENU_HANGAR) { label = "HANGAR"; }
+            if (i == MENU_RECORDS) { label = "RECORDS"; }
+            if (i == MENU_EXIT) { label = "EXIT"; }
+            ui.menu_row(screen, mx + 16, ry, row_w, row_h, label, self.menu_index == i, palette.BRASS);
+            i = i + 1;
+        }
+
+        // Records snapshot card.
+        let int rx = 512;
+        let int ry = 380;
+        let int rw = 356;
+        let int rh = 118;
+        ui.panel(screen, rx, ry, rw, rh, palette.mix(palette.PANEL, palette.PANEL_LIT, 110), palette.BRASS_DARK);
+        font.draw_text(screen, rx + 14, ry + 10, 1, palette.PAPER_DIM, "SQUADRON RECORD");
+        font.draw_text(screen, rx + 14, ry + 28, 1, palette.PAPER_DIM, "BEST SCORE");
+        font.draw_int_padded(screen, rx + 108, ry + 26, 2, palette.GOLD, self.book.best_score(), 6);
+        font.draw_text(screen, rx + 14, ry + 54, 1, palette.PAPER_DIM, "SORTIES");
+        font.draw_int_padded(screen, rx + 108, ry + 54, 1, palette.CREAM, self.book.total_sorties(), 4);
+        font.draw_text(screen, rx + 14, ry + 72, 1, palette.PAPER_DIM, "BEST WAVE");
+        font.draw_int_padded(screen, rx + 108, ry + 72, 1, palette.CREAM, self.book.best_wave(), 2);
+        font.draw_text(screen, rx + 14, ry + 90, 1, palette.PAPER_DIM, "KILLS LOGGED");
+        font.draw_int_padded(screen, rx + 108, ry + 90, 1, palette.CREAM, self.book.total_kills(), 5);
+
+        // Control hints along the bottom.
+        let int hy = 574;
+        ui.keycap(screen, 92, hy, "UP DOWN");
+        font.draw_text(screen, 158, hy + 3, 1, palette.PAPER_DIM, "SELECT");
+        ui.keycap(screen, 236, hy, "LEFT RIGHT");
+        font.draw_text(screen, 322, hy + 3, 1, palette.PAPER_DIM, "DIFFICULTY");
+        ui.keycap(screen, 434, hy, "ENTER");
+        font.draw_text(screen, 478, hy + 3, 1, palette.PAPER_DIM, "CONFIRM");
+        font.draw_text(screen, 744, hy + 3, 1, palette.PAPER_DIM, "NIRQOBA 0.995");
+    }
+
+    private void function draw_stat_line(
+        borrow mut ptr canvas.Canvas screen,
+        int x, int y, int w,
+        string label,
+        int value,
+        int digits
+    ) {
+        font.draw_text(screen, x, y, 1, palette.PAPER_DIM, label);
+        font.draw_int_padded(screen, x + w - digits * 6, y, 1, palette.CREAM, value, digits);
+        (*screen).fill_rect(x as int32, (y + 11) as int32, w as int32, 1 as int32,
+            palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, 130));
+    }
+
+    private void function render_hangar(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
+        self.paint_backdrop(screen, scenery);
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(150, 22, 18, 15));
+
+        font.draw_text_shadow(screen, 48, 34, 4, palette.CREAM, palette.PANEL_DARK, "HANGAR");
+        font.draw_text(screen, 48, 76, 1, palette.PAPER_DIM, "SQUADRON LOG AND SERVICE RECORD");
+        (*screen).fill_rect(48 as int32, 92 as int32, 864 as int32, 1 as int32, palette.BRASS_DARK);
+
+        // Left: lifetime totals.
+        let int lx = 48;
+        let int ly = 112;
+        let int lw = 400;
+        let int lh = 300;
+        ui.panel(screen, lx, ly, lw, lh, palette.mix(palette.PANEL, palette.UMBER_DARK, 30), palette.BRASS_DARK);
+        font.draw_text(screen, lx + 16, ly + 12, 2, palette.CREAM, "TOTAL SERVICE");
+        var int y = ly + 44;
+        self.draw_stat_line(screen, lx + 16, y, lw - 32, "SORTIES FLOWN", self.book.total_sorties(), 4);
+        y = y + 24;
+        self.draw_stat_line(screen, lx + 16, y, lw - 32, "ENEMY AIRCRAFT DOWNED", self.book.total_kills(), 5);
+        y = y + 24;
+        self.draw_stat_line(screen, lx + 16, y, lw - 32, "ROUNDS FIRED", self.book.total_shots(), 6);
+        y = y + 24;
+        self.draw_stat_line(screen, lx + 16, y, lw - 32, "ROUNDS ON TARGET", self.book.total_hits(), 6);
+        y = y + 24;
+        font.draw_text(screen, lx + 16, y, 1, palette.PAPER_DIM, "GUNNERY ACCURACY");
+        font.draw_percent(screen, lx + lw - 16 - 30, y, 1, palette.GOLD,
+            self.book.total_hits(), self.book.total_shots());
+        (*screen).fill_rect((lx + 16) as int32, (y + 11) as int32, (lw - 32) as int32, 1 as int32,
+            palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, 130));
+        y = y + 24;
+        font.draw_text(screen, lx + 16, y, 1, palette.PAPER_DIM, "HOURS IN THE AIR");
+        font.draw_clock(screen, lx + lw - 16 - 42, y, 1, palette.CREAM, self.book.total_seconds());
+        (*screen).fill_rect((lx + 16) as int32, (y + 11) as int32, (lw - 32) as int32, 1 as int32,
+            palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, 130));
+
+        // Right: personal bests.
+        let int rx = 476;
+        let int rw = 436;
+        ui.panel(screen, rx, ly, rw, lh, palette.mix(palette.PANEL, palette.PANEL_LIT, 120), palette.BRASS_DARK);
+        font.draw_text(screen, rx + 16, ly + 12, 2, palette.CREAM, "PERSONAL BESTS");
+        font.draw_text(screen, rx + 16, ly + 48, 1, palette.PAPER_DIM, "HIGH SCORE");
+        font.draw_int_padded(screen, rx + 16, ly + 62, 4, palette.GOLD, self.book.best_score(), 6);
+        font.draw_text(screen, rx + 16, ly + 116, 1, palette.PAPER_DIM, "FURTHEST WAVE");
+        font.draw_int_padded(screen, rx + 196, ly + 112, 3, palette.CREAM, self.book.best_wave(), 2);
+        font.draw_text(screen, rx + 16, ly + 148, 1, palette.PAPER_DIM, "BEST COMBO CHAIN");
+        font.draw_int_padded(screen, rx + 196, ly + 144, 2, palette.CREAM, self.book.best_combo(), 3);
+        font.draw_text(screen, rx + 16, ly + 180, 1, palette.PAPER_DIM, "BOARD RANKINGS");
+        font.draw_int_padded(screen, rx + 196, ly + 176, 2, palette.CREAM, self.book.count(), 3);
+
+        // Recent sortie summary.
+        (*screen).fill_rect((rx + 16) as int32, (ly + 206) as int32, (rw - 32) as int32, 1 as int32, palette.BRASS_DARK);
+        font.draw_text(screen, rx + 16, ly + 216, 1, palette.PAPER_DIM, "LAST SORTIE");
+        if (self.book.count() > 0) {
+            font.draw_int_padded(screen, rx + 16, ly + 232, 2, palette.CREAM, self.book.score_at(0), 6);
+            font.draw_text(screen, rx + 120, ly + 240, 1, palette.PAPER_DIM, "WAVE");
+            font.draw_int(screen, rx + 158, ly + 240, 1, palette.CREAM, self.book.wave_at(0));
+            font.draw_text(screen, rx + 196, ly + 240, 1, palette.PAPER_DIM, "KILLS");
+            font.draw_int(screen, rx + 238, ly + 240, 1, palette.CREAM, self.book.kills_at(0));
+            font.draw_text(screen, rx + 284, ly + 240, 1, palette.PAPER_DIM, "ACC");
+            font.draw_percent(screen, rx + 318, ly + 240, 1, palette.CREAM,
+                self.book.hits_at(0), self.book.shots_at(0));
+        } else {
+            font.draw_text(screen, rx + 16, ly + 236, 1, palette.PAPER_DIM, "NO SORTIES ON FILE");
+        }
+
+        // Medals.
+        let int my = 430;
+        font.draw_text(screen, 48, my, 1, palette.PAPER_DIM, "CAMPAIGN MEDALS");
+        (*screen).fill_rect(48 as int32, (my + 12) as int32, 864 as int32, 1 as int32, palette.BRASS_DARK);
+        let int total_kills = self.book.total_kills();
+        let int total_shots = self.book.total_shots();
+        let int total_hits = self.book.total_hits();
+        var int acc = 0;
+        if (total_shots > 0) { acc = total_hits * 100 / total_shots; }
+        let bool earned0 = total_kills >= 1;
+        let bool earned1 = total_kills >= 100;
+        let bool earned2 = total_shots >= 200 && acc >= 30;
+        let bool earned3 = self.book.best_wave() >= 5;
+        let bool earned4 = self.book.best_wave() >= 4;
+        let bool earned5 = self.book.best_score() >= 50000;
+        self.draw_medal(screen, 66, my + 44, "FIRST BLOOD", earned0);
+        self.draw_medal(screen, 216, my + 44, "CENTURION", earned1);
+        self.draw_medal(screen, 366, my + 44, "MARKSMAN", earned2);
+        self.draw_medal(screen, 516, my + 44, "IRON NERVE", earned3);
+        self.draw_medal(screen, 666, my + 44, "AIRSHIP KILLER", earned4);
+        self.draw_medal(screen, 816, my + 44, "LEGEND", earned5);
+
+        ui.keycap(screen, 48, 558, "ESC");
+        font.draw_text(screen, 88, 561, 1, palette.PAPER_DIM, "RETURN TO FLIGHT DESK");
+    }
+
+    private void function draw_medal(
+        borrow mut ptr canvas.Canvas screen,
+        int x, int y,
+        string label,
+        bool earned
+    ) {
+        let int cx = x + 30;
+        var uint32 ring = palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, 120);
+        var uint32 disc = palette.PANEL_DARK;
+        var uint32 mark = palette.PAPER_DIM;
+        if (earned) {
+            ring = palette.BRASS;
+            disc = palette.mix(palette.BRASS_DARK, palette.UMBER_DARK, 80);
+            mark = palette.CREAM;
+        }
+        (*screen).draw_circle(cx as int32, y as int32, 26 as int32, ring);
+        (*screen).draw_circle(cx as int32, y as int32, 22 as int32, disc);
+        if (earned) {
+            (*screen).draw_circle(cx as int32, (y - 6) as int32, 6 as int32, palette.GOLD);
+            (*screen).draw_ring_alpha(cx as int32, y as int32, 12.0, 14.0, palette.argb(150, 220, 190, 130));
+        } else {
+            (*screen).draw_ring_alpha(cx as int32, y as int32, 12.0, 13.0, palette.argb(90, 120, 112, 100));
+        }
+        font.draw_text_centered(screen, cx, y + 32, 1, mark, label);
+    }
+
+    private void function render_records(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
+        self.paint_backdrop(screen, scenery);
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(158, 22, 18, 15));
+
+        font.draw_text_shadow(screen, 48, 34, 4, palette.CREAM, palette.PANEL_DARK, "RECORDS");
+        font.draw_text(screen, 48, 76, 1, palette.PAPER_DIM, "SQUADRON SCORE BOARD");
+        (*screen).fill_rect(48 as int32, 92 as int32, 864 as int32, 1 as int32, palette.BRASS_DARK);
+
+        let int tx = 48;
+        let int ty = 104;
+        let int tw = 864;
+        let int th = 436;
+        ui.panel(screen, tx, ty, tw, th, palette.mix(palette.PANEL, palette.UMBER_DARK, 24), palette.BRASS_DARK);
+
+        // Header row.
+        font.draw_text(screen, tx + 18, ty + 14, 1, palette.PAPER_DIM, "RANK");
+        font.draw_text(screen, tx + 92, ty + 14, 1, palette.PAPER_DIM, "SCORE");
+        font.draw_text(screen, tx + 224, ty + 14, 1, palette.PAPER_DIM, "WAVE");
+        font.draw_text(screen, tx + 296, ty + 14, 1, palette.PAPER_DIM, "KILLS");
+        font.draw_text(screen, tx + 396, ty + 14, 1, palette.PAPER_DIM, "ACCURACY");
+        font.draw_text(screen, tx + 520, ty + 14, 1, palette.PAPER_DIM, "TIME");
+        font.draw_text(screen, tx + 624, ty + 14, 1, palette.PAPER_DIM, "BOMBS");
+        font.draw_text(screen, tx + 720, ty + 14, 1, palette.PAPER_DIM, "COMBO");
+        font.draw_text(screen, tx + 800, ty + 14, 1, palette.PAPER_DIM, "CLASS");
+        (*screen).fill_rect((tx + 16) as int32, (ty + 28) as int32, (tw - 32) as int32, 1 as int32, palette.BRASS_DARK);
+
+        if (self.book.is_empty()) {
+            font.draw_text_centered(screen, 480, ty + 180, 2, palette.PAPER_DIM, "NO SORTIES ON FILE");
+            font.draw_text_centered(screen, 480, ty + 216, 1, palette.PAPER_DIM, "FLY A MISSION TO OPEN THE BOARD");
+        } else {
+            let int rows = self.book.count();
+            var int i = 0;
+            var int ry = ty + 38;
+            while (i < 9 && self.record_scroll + i < rows) {
+                let int idx = self.record_scroll + i;
+                let int rank = idx + 1;
+                var uint32 row_col = palette.mix(palette.PANEL, palette.PANEL_LIT, 120);
+                if (rank == 1) { row_col = palette.mix(palette.BRASS_DARK, palette.PANEL, 120); }
+                if (rank == 2) { row_col = palette.mix(palette.PAPER_DIM, palette.PANEL, 130); }
+                if (rank == 3) { row_col = palette.mix(palette.UMBER, palette.PANEL, 120); }
+                (*screen).fill_rect((tx + 16) as int32, ry as int32, (tw - 32) as int32, 36 as int32, row_col);
+                if (rank <= 3) {
+                    (*screen).fill_rect((tx + 16) as int32, ry as int32, 3 as int32, 36 as int32,
+                        palette.mix(palette.BRASS, palette.CREAM, 80));
+                }
+                var uint32 ink = palette.CREAM;
+                if (rank == 1) { ink = palette.GOLD; }
+                font.draw_int_padded(screen, tx + 28, ry + 12, 2, ink, rank, 2);
+                font.draw_int_padded(screen, tx + 92, ry + 8, 2, ink, self.book.score_at(idx), 6);
+                font.draw_int_padded(screen, tx + 234, ry + 12, 1, ink, self.book.wave_at(idx), 2);
+                font.draw_int_padded(screen, tx + 300, ry + 12, 1, ink, self.book.kills_at(idx), 3);
+                font.draw_percent(screen, tx + 408, ry + 12, 1, ink,
+                    self.book.hits_at(idx), self.book.shots_at(idx));
+                font.draw_clock(screen, tx + 522, ry + 12, 1, ink, self.book.seconds_at(idx));
+                font.draw_int_padded(screen, tx + 634, ry + 12, 1, ink, self.book.bombs_at(idx), 2);
+                font.draw_int_padded(screen, tx + 728, ry + 12, 1, ink, self.book.combo_at(idx), 2);
+                var string cls = "ACE";
+                let int diff = self.book.difficulty_at(idx);
+                if (diff == 0) { cls = "CADET"; }
+                if (diff == 2) { cls = "VET"; }
+                font.draw_text(screen, tx + 806, ry + 12, 1, ink, cls);
+                ry = ry + 38;
+                i = i + 1;
+            }
+            // Scroll hints.
+            if (rows > 9) {
+                font.draw_text(screen, tx + 18, ty + th - 16, 1, palette.PAPER_DIM, "UP DOWN TO SCROLL");
+            }
+        }
+
+        ui.keycap(screen, 48, 558, "ESC");
+        font.draw_text(screen, 88, 561, 1, palette.PAPER_DIM, "RETURN TO FLIGHT DESK");
+    }
+
+    private void function render_pause(borrow mut ptr canvas.Canvas screen) {
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(190, 18, 14, 12));
+        let int cx = 480;
+        let int y = 130;
+        let int w = 420;
+        ui.panel(screen, cx - w / 2, y, w, 320, palette.mix(palette.PANEL, palette.UMBER_DARK, 36), palette.BRASS_DARK);
+        font.draw_text_centered_shadow(screen, cx, y + 24, 3, palette.CREAM, palette.PANEL_DARK, "MISSION PAUSED");
+        font.draw_text_centered(screen, cx, y + 66, 1, palette.PAPER_DIM, "THE DESERT IS PATIENT");
+        (*screen).fill_rect((cx - w / 2 + 20) as int32, (y + 84) as int32, (w - 40) as int32, 1 as int32, palette.BRASS_DARK);
+        let int rx = cx - w / 2 + 26;
+        let int rw = w - 52;
+        var int i = 0;
+        while (i < 3) {
+            var string label = "RESUME";
+            if (i == PAUSE_RESTART) { label = "RESTART SORTIE"; }
+            if (i == PAUSE_TITLE) { label = "QUIT TO FLIGHT DESK"; }
+            ui.menu_row(screen, rx, y + 100 + i * 56, rw, 44, label, self.pause_index == i, palette.BRASS);
+            i = i + 1;
+        }
+    }
+
+    private void function render_debrief(borrow mut ptr canvas.Canvas screen) {
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(196, 18, 14, 12));
+        let int cx = 480;
+        let int y = 52;
+        let int w = 720;
+        let int h = 496;
+        ui.panel(screen, cx - w / 2, y, w, h, palette.mix(palette.PANEL, palette.UMBER_DARK, 30), palette.BRASS_DARK);
+        ui.corners(screen, cx - w / 2 + 6, y + 6, w - 12, h - 12, 12, palette.BRASS);
+
+        font.draw_text_centered_shadow(screen, cx, y + 22, 3, palette.CREAM, palette.PANEL_DARK, "DEBRIEF");
+        var string sub = "SORTIE LOGGED";
+        if (self.run_is_best) {
+            sub = "NEW SQUADRON RECORD";
+        }
+        font.draw_text_centered(screen, cx, y + 62, 1, palette.GOLD, sub);
+
+        // Rank plate.
+        (*screen).fill_rect((cx - 120) as int32, (y + 82) as int32, 240 as int32, 40 as int32,
+            palette.mix(palette.PANEL_DARK, palette.BRASS_DARK, 40));
+        font.draw_text(screen, cx - 106, y + 92, 1, palette.PAPER_DIM, "BOARD RANK");
+        font.draw_text(screen, cx + 20, y + 84, 3, palette.GOLD, "+");
+        font.draw_int(screen, cx + 42, y + 84, 3, palette.GOLD, self.run_rank);
+
+        // Score.
+        font.draw_text_centered(screen, cx, y + 134, 1, palette.PAPER_DIM, "FINAL SCORE");
+        font.draw_int_padded(screen, cx - 105, y + 146, 6, palette.CREAM, self.run_score, 6);
+
+        // Stats grid.
+        let int gx = cx - w / 2 + 44;
+        let int gy = y + 204;
+        let int col_w = 208;
+        self.draw_debrief_cell(screen, gx, gy, "WAVE REACHED", self.run_wave, col_w);
+        self.draw_debrief_cell(screen, gx + col_w, gy, "KILLS", self.run_kills, col_w);
+        self.draw_debrief_cell(screen, gx + col_w * 2, gy, "BEST COMBO", self.run_combo, col_w);
+
+        let int gy2 = gy + 60;
+        font.draw_text(screen, gx, gy2 + 10, 1, palette.PAPER_DIM, "ACCURACY");
+        font.draw_percent(screen, gx + 130, gy2 + 10, 1, palette.CREAM, self.run_hits, self.run_shots);
+        font.draw_text(screen, gx + col_w, gy2 + 10, 1, palette.PAPER_DIM, "BOMBS USED");
+        font.draw_int(screen, gx + col_w + 130, gy2 + 10, 1, palette.CREAM, self.run_bombs);
+        font.draw_text(screen, gx + col_w * 2, gy2 + 10, 1, palette.PAPER_DIM, "AIR TIME");
+        font.draw_clock(screen, gx + col_w * 2 + 130, gy2 + 10, 1, palette.CREAM, self.run_seconds);
+
+        // Action rows.
+        (*screen).fill_rect((cx - w / 2 + 24) as int32, (y + 344) as int32, (w - 48) as int32, 1 as int32, palette.BRASS_DARK);
+        let int rx = cx - w / 2 + 32;
+        let int rw = w - 64;
+        var int i = 0;
+        while (i < 3) {
+            var string label = "FLY AGAIN";
+            if (i == DEBRIEF_HANGAR) { label = "HANGAR"; }
+            if (i == DEBRIEF_TITLE) { label = "FLIGHT DESK"; }
+            ui.menu_row(screen, rx, y + 360 + i * 42, rw, 34, label, self.debrief_index == i, palette.BRASS);
+            i = i + 1;
+        }
+    }
+
+    private void function draw_debrief_cell(
+        borrow mut ptr canvas.Canvas screen,
+        int x, int y,
+        string label,
+        int value,
+        int w
+    ) {
+        font.draw_text(screen, x, y + 10, 1, palette.PAPER_DIM, label);
+        font.draw_int_padded(screen, x + w - 30, y, 2, palette.CREAM, value, 2);
+        (*screen).fill_rect(x as int32, (y + 28) as int32, (w - 24) as int32, 1 as int32,
+            palette.mix(palette.PANEL_LIT, palette.PANEL_DARK, 130));
+    }
+}

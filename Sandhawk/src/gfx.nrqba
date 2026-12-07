@@ -1,0 +1,366 @@
+module gfx;
+
+import canvas;
+import palette;
+import math;
+import list;
+
+public const int VIEW_W = 960;
+public const int VIEW_H = 516;
+public const int SCREEN_H = 600;
+public const int HUD_Y = 516;
+
+const int TABLE_LEN = 4096;
+
+double function noise01(int i, int seed) {
+    let double v = math.sin((i as double) * 12.9898 + (seed as double) * 78.233) * 43758.5453;
+    return v - math.floor(v);
+}
+
+// A late afternoon sky: dusty blue overhead, apricot at the horizon, one soft sun.
+public canvas.Canvas function bake_sky() {
+    var canvas.Canvas sky = canvas.Canvas.create(VIEW_W as int32, VIEW_H as int32);
+    var int y = 0;
+    while (y < VIEW_H) {
+        let double t = (y as double) / (VIEW_H as double);
+        var uint32 col = palette.SKY_TOP;
+        if (t < 0.18) {
+            col = palette.mix(palette.SKY_TOP, palette.SKY_HIGH, (t / 0.18 * 255.0) as int);
+        } else if (t < 0.38) {
+            col = palette.mix(palette.SKY_HIGH, palette.SKY_MID, ((t - 0.18) / 0.20 * 255.0) as int);
+        } else if (t < 0.58) {
+            col = palette.mix(palette.SKY_MID, palette.SKY_LOW, ((t - 0.38) / 0.20 * 255.0) as int);
+        } else if (t < 0.76) {
+            col = palette.mix(palette.SKY_LOW, palette.SKY_WARM, ((t - 0.58) / 0.18 * 255.0) as int);
+        } else {
+            col = palette.mix(palette.SKY_WARM, palette.SKY_HORIZON, ((t - 0.76) / 0.24 * 255.0) as int);
+        }
+        sky.fill_rect(0 as int32, y as int32, VIEW_W as int32, 1 as int32, col);
+        y = y + 1;
+    }
+
+    // Haze band that softens the horizon.
+    var int hy = 250;
+    while (hy < 340) {
+        let int alpha = 8 + ((hy - 250) * 18) / 90;
+        sky.fill_rect_alpha(0 as int32, hy as int32, VIEW_W as int32, 1 as int32,
+            palette.argb(alpha, 246, 226, 190));
+        hy = hy + 1;
+    }
+
+    // Sun with two soft halos.
+    let int32 sun_x = 742 as int32;
+    let int32 sun_y = 138 as int32;
+    sky.draw_circle(sun_x, sun_y, 78 as int32, palette.argb(12, 255, 240, 205));
+    sky.draw_circle(sun_x, sun_y, 66 as int32, palette.argb(18, 255, 243, 212));
+    sky.draw_circle(sun_x, sun_y, 56 as int32, palette.argb(30, 255, 246, 220));
+    sky.draw_circle(sun_x, sun_y, 48 as int32, palette.SUN_EDGE);
+    sky.draw_circle(sun_x, sun_y, 44 as int32, palette.SUN_CORE);
+
+    // Thin evening clouds, low contrast.
+    sky.draw_ellipse_alpha(180 as int32, 96 as int32, 132 as int32, 10 as int32, palette.argb(38, 244, 226, 198));
+    sky.draw_ellipse_alpha(520 as int32, 62 as int32, 170 as int32, 8 as int32, palette.argb(30, 244, 226, 198));
+    sky.draw_ellipse_alpha(700 as int32, 214 as int32, 210 as int32, 9 as int32, palette.argb(34, 250, 230, 200));
+    return sky;
+}
+
+public canvas.Canvas function bake_cloud(int kind) {
+    var int w = 200;
+    var int h = 76;
+    if (kind == 1) { w = 148; h = 58; }
+    if (kind == 2) { w = 250; h = 84; }
+    var canvas.Canvas cloud = canvas.Canvas.create(w as int32, h as int32);
+    let double base_y = (h as double) * 0.66;
+
+    var int y = 0;
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            var double cover = 0.0;
+            var int p = 0;
+            while (p < 6) {
+                let double f = (p as double) / 5.0;
+                let double bump = math.sin(f * math.PI);
+                let double cx = (w as double) * (0.18 + 0.64 * f);
+                let double rx = (w as double) * (0.13 + 0.09 * bump) + (kind as double) * 3.0;
+                let double ry = (h as double) * (0.22 + 0.24 * bump);
+                let double cy = base_y - ry * 0.55 + math.sin(f * 4.0 + (kind as double) * 1.7) * (h as double) * 0.03;
+                let double dx = ((x as double) + 0.5 - cx) / rx;
+                let double dy = ((y as double) + 0.5 - cy) / ry;
+                let double d2 = dx * dx + dy * dy;
+                var double c = 0.0;
+                if (d2 < 1.0) {
+                    c = (1.0 - d2) * 2.4;
+                    if (c > 1.0) { c = 1.0; }
+                }
+                if (c > cover) { cover = c; }
+                p = p + 1;
+            }
+            if (cover > 0.02) {
+                let double t = ((base_y - (y as double)) / ((h as double) * 0.55));
+                var double lit = 0.5 + t * 0.5;
+                if (lit < 0.0) { lit = 0.0; }
+                if (lit > 1.0) { lit = 1.0; }
+                let int a = (cover * 150.0) as int;
+                let int cr = (204.0 + lit * 51.0) as int;
+                let int cg = (196.0 + lit * 52.0) as int;
+                let int cb = (184.0 + lit * 52.0) as int;
+                cloud.set_pixel(x as int32, y as int32, palette.argb(a, cr, cg, cb));
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return cloud;
+}
+
+public canvas.Canvas function bake_shadow(int w, int h) {
+    var canvas.Canvas shadow = canvas.Canvas.create(w as int32, h as int32);
+    let double rx = (w as double) * 0.5;
+    let double ry = (h as double) * 0.5;
+    var int y = 0;
+    while (y < h) {
+        let double dy = ((y as double) + 0.5 - ry) / ry;
+        var int x = 0;
+        while (x < w) {
+            let double dx = ((x as double) + 0.5 - rx) / rx;
+            let double d2 = dx * dx + dy * dy;
+            if (d2 <= 1.0) {
+                let int a = (78.0 * (1.0 - d2) * (1.0 - d2)) as int;
+                shadow.set_pixel(x as int32, y as int32, palette.argb(a, 58, 38, 22));
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return shadow;
+}
+
+// Four parallax layers plus drifting clouds and scrub. All geometry is baked
+// once into fixed tables, so a frame only walks columns.
+public class Scenery {
+    private canvas.Canvas sky;
+    private canvas.Canvas cloud_a;
+    private canvas.Canvas cloud_b;
+    private canvas.Canvas cloud_c;
+    private list.List<int> far_ridge;
+    private list.List<int> far_dunes;
+    private list.List<int> mid_dunes;
+    private list.List<int> near_dunes;
+    private list.List<int> cloud_x;
+    private list.List<int> cloud_y;
+    private list.List<int> cloud_kind;
+    private list.List<int> cloud_speed;
+    private list.List<int> scrub_x;
+    private list.List<int> scrub_kind;
+
+    public static function create() -> Scenery {
+        var list.List<int> far_ridge = list.list_new<int>(TABLE_LEN);
+        var list.List<int> far_dunes = list.list_new<int>(TABLE_LEN);
+        var list.List<int> mid_dunes = list.list_new<int>(TABLE_LEN);
+        var list.List<int> near_dunes = list.list_new<int>(TABLE_LEN);
+
+        var int i = 0;
+        while (i < TABLE_LEN) {
+            let double u = (i as double) / (TABLE_LEN as double);
+            let double a0 = u * math.TAU;
+
+            // Flat topped mesas: high where the ridge signal crosses a threshold.
+            let double mesa = math.sin(a0 * 2.0 + 0.4) * 0.62 + math.sin(a0 * 5.0 + 1.7) * 0.38;
+            var double r0 = 304.0 - 5.0 - noise01(i, 3) * 5.0;
+            if (mesa > 0.16) {
+                r0 = 304.0 - 34.0 - (mesa - 0.16) * 34.0;
+            }
+            list.list_push<int>(&far_ridge, r0 as int);
+
+            let double d1 = math.sin(a0 * 3.0 + 0.7) * 0.70 + math.sin(a0 * 7.0 + 2.2) * 0.30;
+            list.list_push<int>(&far_dunes, (352.0 - d1 * 22.0) as int);
+
+            let double d2 = math.sin(a0 * 2.0 + 2.1) * 0.70 + math.sin(a0 * 5.0 + 0.4) * 0.30
+                          + math.sin(a0 * 11.0 + 1.9) * 0.12;
+            list.list_push<int>(&mid_dunes, (408.0 - d2 * 36.0) as int);
+
+            let double d3 = math.sin(a0 * 1.0 + 4.0) * 0.78 + math.sin(a0 * 3.0 + 1.1) * 0.32
+                          + math.sin(a0 * 9.0 + 2.2) * 0.16;
+            list.list_push<int>(&near_dunes, (478.0 - d3 * 20.0) as int);
+
+            i = i + 1;
+        }
+
+        var list.List<int> cloud_x = list.list_new<int>(8);
+        var list.List<int> cloud_y = list.list_new<int>(8);
+        var list.List<int> cloud_kind = list.list_new<int>(8);
+        var list.List<int> cloud_speed = list.list_new<int>(8);
+        list.list_push<int>(&cloud_x, 120);  list.list_push<int>(&cloud_y, 84);  list.list_push<int>(&cloud_kind, 1); list.list_push<int>(&cloud_speed, 14);
+        list.list_push<int>(&cloud_x, 470);  list.list_push<int>(&cloud_y, 128); list.list_push<int>(&cloud_kind, 0); list.list_push<int>(&cloud_speed, 22);
+        list.list_push<int>(&cloud_x, 760);  list.list_push<int>(&cloud_y, 54);  list.list_push<int>(&cloud_kind, 2); list.list_push<int>(&cloud_speed, 9);
+        list.list_push<int>(&cloud_x, 260);  list.list_push<int>(&cloud_y, 206); list.list_push<int>(&cloud_kind, 1); list.list_push<int>(&cloud_speed, 30);
+        list.list_push<int>(&cloud_x, 900);  list.list_push<int>(&cloud_y, 196); list.list_push<int>(&cloud_kind, 0); list.list_push<int>(&cloud_speed, 18);
+
+        var list.List<int> scrub_x = list.list_new<int>(26);
+        var list.List<int> scrub_kind = list.list_new<int>(26);
+        i = 0;
+        while (i < 26) {
+            list.list_push<int>(&scrub_x, i * 173 + 61);
+            list.list_push<int>(&scrub_kind, i % 4);
+            i = i + 1;
+        }
+
+        return Scenery {
+            sky: bake_sky(),
+            cloud_a: bake_cloud(0),
+            cloud_b: bake_cloud(1),
+            cloud_c: bake_cloud(2),
+            far_ridge: far_ridge,
+            far_dunes: far_dunes,
+            mid_dunes: mid_dunes,
+            near_dunes: near_dunes,
+            cloud_x: cloud_x,
+            cloud_y: cloud_y,
+            cloud_kind: cloud_kind,
+            cloud_speed: cloud_speed,
+            scrub_x: scrub_x,
+            scrub_kind: scrub_kind
+        };
+    }
+
+    public int function ground_y(int world_x) {
+        return table_at(&self.near_dunes, world_x);
+    }
+
+    public int function horizon_dune_y(int world_x) {
+        return table_at(&self.mid_dunes, world_x);
+    }
+
+    public void function draw(
+        borrow mut ptr canvas.Canvas target,
+        double scroll,
+        double time,
+        int shake_x,
+        int shake_y
+    ) {
+        (*target).clear(palette.SKY_HORIZON);
+        (*target).blit_copy(&self.sky, shake_x, shake_y);
+
+        // Clouds drift at their own rates.
+        var int i = 0;
+        while (i < list.list_len<int>(&self.cloud_x)) {
+            let int base_x = list.list_get<int>(&self.cloud_x, i);
+            let int base_y = list.list_get<int>(&self.cloud_y, i);
+            let int kind = list.list_get<int>(&self.cloud_kind, i);
+            let int spd = list.list_get<int>(&self.cloud_speed, i);
+            let double travel = scroll * ((spd as double) / 100.0) + time * 3.0;
+            var int cx = base_x - (travel as int);
+            let int span = VIEW_W + 400;
+            cx = cx % span;
+            if (cx < 0) { cx = cx + span; }
+            cx = cx - 240;
+            if (kind == 0) {
+                (*target).blit_alpha(&self.cloud_a, cx + shake_x, base_y + shake_y);
+            } else if (kind == 1) {
+                (*target).blit_alpha(&self.cloud_b, cx + shake_x, base_y + shake_y);
+            } else {
+                (*target).blit_alpha(&self.cloud_c, cx + shake_x, base_y + shake_y);
+            }
+            i = i + 1;
+        }
+
+        // Distant mesas.
+        paint_layer(target, &self.far_ridge, scroll * 0.12, shake_x, shake_y,
+            palette.MAUVE_DARK, palette.MAUVE, palette.mix(palette.MAUVE_DARK, palette.MAUVE, 90),
+            false, 0);
+
+        // Haze between the mesas and the dunes.
+        (*target).fill_rect_alpha(shake_x as int32, 292 as int32, VIEW_W as int32, 74 as int32,
+            palette.argb(16, 246, 224, 186));
+
+        // Far dunes, pale with aerial perspective.
+        let uint32 far_body = palette.mix(palette.MAUVE, palette.SAND_LIGHT, 120);
+        let uint32 far_lit = palette.mix(far_body, palette.CREAM, 70);
+        let uint32 far_shade = palette.mix(far_body, palette.MAUVE_DARK, 70);
+        paint_layer(target, &self.far_dunes, scroll * 0.30, shake_x, shake_y,
+            far_body, far_lit, far_shade, false, 0);
+
+        // Mid dunes.
+        paint_layer(target, &self.mid_dunes, scroll * 0.62, shake_x, shake_y,
+            palette.SAND_MID, palette.SAND_LIGHT, palette.UMBER, false, 0);
+
+        // Scrub and rocks riding the near dune.
+        i = 0;
+        while (i < list.list_len<int>(&self.scrub_x)) {
+            let int base = list.list_get<int>(&self.scrub_x, i);
+            let int kind = list.list_get<int>(&self.scrub_kind, i);
+            var int sx = base - (scroll as int);
+            let int span = TABLE_LEN;
+            sx = sx % span;
+            if (sx < 0) { sx = sx + span; }
+            if (sx > -20 && sx < VIEW_W + 20) {
+                let int gy = self.ground_y((sx as int) + (scroll as int)) + shake_y;
+                if (kind == 0) {
+                    (*target).fill_rect((sx + shake_x) as int32, (gy - 4) as int32, 5 as int32, 2 as int32, palette.OLIVE_DARK);
+                    (*target).fill_rect((sx + 1 + shake_x) as int32, (gy - 7) as int32, 2 as int32, 4 as int32, palette.OLIVE);
+                    (*target).set_pixel((sx - 1 + shake_x) as int32, (gy - 5) as int32, palette.OLIVE);
+                } else if (kind == 1) {
+                    (*target).fill_rect((sx + shake_x) as int32, (gy - 3) as int32, 7 as int32, 3 as int32, palette.UMBER_DARK);
+                    (*target).set_pixel((sx + 2 + shake_x) as int32, (gy - 4) as int32, palette.SAND_MID);
+                } else if (kind == 2) {
+                    (*target).fill_rect((sx + shake_x) as int32, (gy - 7) as int32, 2 as int32, 6 as int32, palette.UMBER_DARK);
+                    (*target).fill_rect((sx - 2 + shake_x) as int32, (gy - 8) as int32, 6 as int32, 2 as int32, palette.OLIVE);
+                } else {
+                    (*target).fill_rect((sx + shake_x) as int32, (gy - 2) as int32, 9 as int32, 2 as int32, palette.SAND_MID);
+                }
+            }
+            i = i + 1;
+        }
+
+        // Near dunes, the darkest band.
+        paint_layer(target, &self.near_dunes, scroll, shake_x, shake_y,
+            palette.UMBER, palette.SAND_MID, palette.UMBER_DARK, true, 0);
+    }
+}
+
+int function table_at(borrow ptr list.List<int> table, int world_x) {
+    var int idx = world_x % TABLE_LEN;
+    if (idx < 0) { idx = idx + TABLE_LEN; }
+    return list.list_get<int>(table, idx);
+}
+
+void function paint_layer(
+    borrow mut ptr canvas.Canvas target,
+    borrow mut ptr list.List<int> table,
+    double scroll,
+    int shake_x,
+    int shake_y,
+    uint32 body,
+    uint32 lit,
+    uint32 shade,
+    bool speckle,
+    int lift
+) {
+    let int w = (*target).width() as int;
+    var int x = 0;
+    while (x < w) {
+        let int world = (x as int) + (scroll as int);
+        let int h = table_at(table, world) - lift + shake_y;
+        let int h2 = table_at(table, world + 10) - lift + shake_y;
+        let int h0 = table_at(table, world - 10) - lift + shake_y;
+        let int slope = h2 - h0;
+        var uint32 fill = body;
+        if (slope > 5) {
+            fill = shade;
+        } else if (slope < -5) {
+            fill = lit;
+        }
+        (*target).fill_span((x + shake_x) as int32, h as int32, (VIEW_H + shake_y) as int32, fill);
+        (*target).fill_span((x + shake_x) as int32, h as int32, (h + 2) as int32, lit);
+        if (speckle) {
+            if ((x + h) % 17 == 0) {
+                (*target).fill_span((x + shake_x) as int32, (h + 7) as int32, (h + 9) as int32, shade);
+            }
+            if ((x * 3 + h) % 29 == 0) {
+                (*target).fill_span((x + shake_x) as int32, (h + 13) as int32, (h + 14) as int32, shade);
+            }
+        }
+        x = x + 1;
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "hillclimb"
+version = "0.1.0"
+
+[bin]
+name = "hillclimb"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "C:/Program Files/Nirqoba/lib/win32" }

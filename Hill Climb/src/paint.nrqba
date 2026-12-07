@@ -1,0 +1,102 @@
+module paint;
+
+import graphics;
+
+// -----------------------------------------------------------------------------
+//  PAINT  ·  every colour in the game, as one packed ARGB word
+// -----------------------------------------------------------------------------
+//
+//  These are plain `0xAARRGGBB` constants instead of per-pixel function calls,
+//  because the terrain copies them a few hundred thousand times a frame. The
+//  comment beside each one is the colour in RGB, so a value can be checked at a
+//  glance without decoding the hex.
+//
+//  The scheme: a bright summer sky, two hazy ridges, sand and clay under a green
+//  cap, a warm red buggy with a cyan cabin, gold for score and one loud red for
+//  the end of a run.
+
+public const int SCREEN_W = 1280;
+public const int SCREEN_H = 720;
+
+//  sky and weather
+public const uint32 C_SKY_TOP = 0xFF3AA6E8;      //  58 166 232
+public const uint32 C_SKY_MID = 0xFF7ACCF2;      // 122 204 242
+public const uint32 C_SKY_LOW = 0xFFCEEEFA;      // 206 238 250
+public const uint32 C_SUN = 0xFFFFECA8;          // 255 236 168
+public const uint32 C_SUN_CORE = 0xFFFFFAE2;     // 255 250 226
+public const uint32 C_CLOUD = 0xFFFFFFFF;        // 255 255 255
+public const uint32 C_CLOUD_SHADE = 0xFFD6EAF8;  // 214 234 248
+
+//  ridges, back to front
+public const uint32 C_FAR_HILL = 0xFF74A6D6;     // 116 166 214
+public const uint32 C_FAR_HILL_LIT = 0xFF9CC8EA; // 156 200 234
+public const uint32 C_NEAR_HILL = 0xFF74BE80;    // 116 190 128
+public const uint32 C_NEAR_HILL_LIT = 0xFF96D696;// 150 214 150
+public const uint32 C_NEAR_HILL_DEEP = 0xFF4A9460;//  74 148  96
+
+//  ground
+public const uint32 C_GRASS_LIT = 0xFF9CD85C;    // 156 216  92
+public const uint32 C_GRASS = 0xFF68B642;        // 104 182  66
+public const uint32 C_GRASS_DARK = 0xFF3E8032;   //  62 128  50
+public const uint32 C_DIRT_LIGHT = 0xFFB68C60;   // 182 140  96
+public const uint32 C_DIRT = 0xFF966C46;         // 150 108  70
+public const uint32 C_DIRT_MID = 0xFF805A3A;     // 128  90  58
+public const uint32 C_DIRT_DARK = 0xFF64442C;    // 100  68  44
+public const uint32 C_DIRT_DEEP = 0xFF4E3424;    //  78  52  36
+public const uint32 C_ROCK = 0xFFC8AE86;         // 200 174 134
+public const uint32 C_ROCK_DARK = 0xFF927454;    // 146 116  84
+
+//  car
+public const uint32 C_BODY = 0xFFD63E32;         // 214  62  50
+public const uint32 C_BODY_LIT = 0xFFF27E60;     // 242 126  96
+public const uint32 C_BODY_DARK = 0xFF9E2220;    // 158  34  32
+public const uint32 C_OUTLINE = 0xFF3A1414;      //  58  20  20
+public const uint32 C_GLASS_LIT = 0xFFC8EEFA;    // 200 238 250
+public const uint32 C_GLASS = 0xFF5CB0DA;        //  92 176 218
+public const uint32 C_GLASS_DARK = 0xFF286694;   //  40 102 148
+public const uint32 C_HELMET = 0xFFFAFAFC;       // 250 250 252
+public const uint32 C_VISOR = 0xFF2C3644;        //  44  54  68
+public const uint32 C_HEADLIGHT = 0xFFFFF4B2;    // 255 244 178
+public const uint32 C_TAIL = 0xFFFF5C4A;         // 255  92  74
+
+//  wheels
+public const uint32 C_TYRE = 0xFF1A1C20;         //  26  28  32
+public const uint32 C_TYRE_LIT = 0xFF3E424A;     //  62  66  74
+public const uint32 C_RIM = 0xFFB0B8C4;          // 176 184 196
+public const uint32 C_RIM_DARK = 0xFF6C7480;     // 108 116 128
+public const uint32 C_HUB = 0xFFECF2FA;          // 236 242 250
+
+//  pickups
+public const uint32 C_COIN = 0xFFFFC638;         // 255 198  56
+public const uint32 C_COIN_LIT = 0xFFFFF09E;     // 255 240 158
+public const uint32 C_COIN_DARK = 0xFFCC8E14;    // 204 142  20
+public const uint32 C_CAN = 0xFF2EA85A;          //  46 168  90
+public const uint32 C_CAN_LIT = 0xFF7CE29A;      // 124 226 154
+public const uint32 C_CAN_DARK = 0xFF1A6E40;     //  26 110  64
+
+//  interface
+public const uint32 C_TEXT = 0xFFFFFFFF;         // 255 255 255
+public const uint32 C_TEXT_DIM = 0xFFCAD8E4;     // 202 216 228
+public const uint32 C_TEXT_FAINT = 0xFF8CA0B4;   // 140 160 180
+public const uint32 C_ACCENT = 0xFFFFCE54;       // 255 206  84
+public const uint32 C_DANGER = 0xFFFF5648;       // 255  86  72
+public const uint32 C_GOOD = 0xFF70DC7A;         // 112 220 122
+public const uint32 C_WARN = 0xFFFFBE46;         // 255 190  70
+public const uint32 C_PANEL = 0xC80E141E;        //  14  20  30 at 78 percent
+public const uint32 C_PANEL_DEEP = 0xF40A1018;   //  10  16  24 at 96 percent
+public const uint32 C_GAUGE_BG = 0xC80C121A;     //  12  18  26 at 78 percent
+public const uint32 C_SHADOW = 0x461E281E;       //  30  40  30 at 27 percent
+public const uint32 C_SMOKE = 0xFFD2D6DC;        // 210 214 220
+public const uint32 C_UI_EDGE = 0xFF2A3A4E;      //  42  58  78
+public const uint32 C_UI_EDGE_LIT = 0xFF6E8EB4;  // 110 142 180
+public const uint32 C_UI_SELECT = 0xFFFFCE54;    // 255 206  84
+public const uint32 C_UI_TRACK = 0xFF22303F;     //  34  48  63
+public const uint32 C_UI_BAR = 0xFF16222E;       //  22  34  46
+
+public uint32 function rgb(int r, int g, int b) {
+    return graphics.PixelBuffer.pack_rgb(r as uint32, g as uint32, b as uint32);
+}
+
+public uint32 function argb(int a, int r, int g, int b) {
+    return graphics.PixelBuffer.pack_argb(a as uint32, r as uint32, g as uint32, b as uint32);
+}

@@ -1,0 +1,120 @@
+module palette;
+
+import graphics;
+
+// One warm palette for the whole game. Late afternoon desert light, no glow:
+// dusty blue sky, apricot haze, ochre dunes, cream canvas, rust and brass.
+public const uint32 INK         = 0xFF2A2622;
+public const uint32 INK_SOFT    = 0xFF3A342C;
+public const uint32 PANEL       = 0xFF26221D;
+public const uint32 PANEL_LIT   = 0xFF322C25;
+public const uint32 PANEL_DARK  = 0xFF1B1815;
+public const uint32 CREAM       = 0xFFEFE3C8;
+public const uint32 PAPER       = 0xFFD9C9A6;
+public const uint32 PAPER_DIM   = 0xFFB3A484;
+public const uint32 SAND_LIGHT  = 0xFFE4C08D;
+public const uint32 SAND        = 0xFFC98F52;
+public const uint32 SAND_MID    = 0xFFA9713E;
+public const uint32 UMBER       = 0xFF7A4E2B;
+public const uint32 UMBER_DARK  = 0xFF57351D;
+public const uint32 RUST        = 0xFFA8432F;
+public const uint32 RUST_DARK   = 0xFF7A2E20;
+public const uint32 RUST_LIGHT  = 0xFFC46A4E;
+public const uint32 BRASS       = 0xFFB08D4A;
+public const uint32 BRASS_DARK  = 0xFF8E6C2E;
+public const uint32 OLIVE       = 0xFF6E7A4A;
+public const uint32 OLIVE_DARK  = 0xFF505A36;
+public const uint32 OLIVE_LIGHT = 0xFF94A06C;
+public const uint32 MAUVE       = 0xFF9A7E76;
+public const uint32 MAUVE_DARK  = 0xFF7A625E;
+public const uint32 TEAL        = 0xFF4E7480;
+public const uint32 TEAL_LIGHT  = 0xFF8FAFB4;
+public const uint32 GUNMETAL    = 0xFF4A4A44;
+public const uint32 GUNMETAL_LT = 0xFF62625A;
+public const uint32 WHITE       = 0xFFFFFFFF;
+public const uint32 BLACK       = 0xFF000000;
+public const uint32 DANGER      = 0xFFB4402C;
+public const uint32 GREEN       = 0xFF6C8456;
+public const uint32 GOLD        = 0xFFD2AE5C;
+
+// Sky bands, top to horizon.
+public const uint32 SKY_TOP     = 0xFF3A586E;
+public const uint32 SKY_HIGH    = 0xFF5C7A8A;
+public const uint32 SKY_MID     = 0xFF8E9A98;
+public const uint32 SKY_LOW     = 0xFFC4A98A;
+public const uint32 SKY_WARM    = 0xFFE8BE8C;
+public const uint32 SKY_HORIZON = 0xFFF2D6AC;
+
+public const uint32 SUN_CORE    = 0xFFFFF3D2;
+public const uint32 SUN_EDGE    = 0xFFF6DFAE;
+
+public uint32 function rgb(int r, int g, int b) {
+    return (255 as uint32) << (24 as uint32)
+        | ((r as uint32) & (255 as uint32)) << (16 as uint32)
+        | ((g as uint32) & (255 as uint32)) << (8 as uint32)
+        | ((b as uint32) & (255 as uint32));
+}
+
+public uint32 function argb(int a, int r, int g, int b) {
+    return ((a as uint32) & (255 as uint32)) << (24 as uint32)
+        | ((r as uint32) & (255 as uint32)) << (16 as uint32)
+        | ((g as uint32) & (255 as uint32)) << (8 as uint32)
+        | ((b as uint32) & (255 as uint32));
+}
+
+public uint32 function with_alpha(uint32 col, int a) {
+    return ((a as uint32) & (255 as uint32)) << (24 as uint32)
+        | (col & (0x00FFFFFF as uint32));
+}
+
+public uint32 function mix(uint32 a, uint32 b, int t) {
+    var int amount = t;
+    if (amount < 0) { amount = 0; }
+    if (amount > 255) { amount = 255; }
+    let int inv = 255 - amount;
+    let int ar = ((a >> (16 as uint32)) & (255 as uint32)) as int;
+    let int ag = ((a >> (8 as uint32)) & (255 as uint32)) as int;
+    let int ab = (a & (255 as uint32)) as int;
+    let int br = ((b >> (16 as uint32)) & (255 as uint32)) as int;
+    let int bg = ((b >> (8 as uint32)) & (255 as uint32)) as int;
+    let int bb = (b & (255 as uint32)) as int;
+    return rgb(
+        (ar * inv + br * amount) / 255,
+        (ag * inv + bg * amount) / 255,
+        (ab * inv + bb * amount) / 255
+    );
+}
+
+public uint32 function darken(uint32 col, int amount) {
+    return mix(col, BLACK, amount);
+}
+
+public uint32 function lighten(uint32 col, int amount) {
+    return mix(col, WHITE, amount);
+}
+
+// Character to colour for the authored sprite grids in art.nrqba.
+public uint32 function sprite_color(int ch) {
+    if (ch == 107) { return INK; }         // k
+    if (ch == 99)  { return 0xFFE8D9B8 as uint32; }  // c
+    if (ch == 104) { return 0xFFF6EBD2 as uint32; }  // h
+    if (ch == 115) { return 0xFFC3B18E as uint32; }  // s
+    if (ch == 114) { return RUST; }        // r
+    if (ch == 100) { return RUST_DARK; }   // d
+    if (ch == 98)  { return 0xFFC9A24A as uint32; }  // b
+    if (ch == 66)  { return BRASS_DARK; }  // B
+    if (ch == 103) { return 0xFF6E8E96 as uint32; }  // g
+    if (ch == 71)  { return 0xFFA9C3C6 as uint32; }  // G
+    if (ch == 112) { return 0xFF6B4A2F as uint32; }  // p
+    if (ch == 80)  { return 0xFFD9A574 as uint32; }  // P
+    if (ch == 120) { return 0xFF332F2A as uint32; }  // x
+    if (ch == 101) { return 0xFF5A534A as uint32; }  // e
+    if (ch == 111) { return 0xFF7A7E52 as uint32; }  // o
+    if (ch == 79)  { return 0xFF5E623E as uint32; }  // O
+    if (ch == 110) { return 0xFFA6AC74 as uint32; }  // n
+    if (ch == 109) { return 0xFF4A4A44 as uint32; }  // m
+    if (ch == 77)  { return 0xFF62625A as uint32; }  // M
+    if (ch == 117) { return 0xFF822A26 as uint32; }  // u
+    if (ch == 85)  { return 0xFF5C1C1A as uint32; }  // U
+    return 0 as uint32;
+}

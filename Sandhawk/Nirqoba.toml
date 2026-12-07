@@ -1,0 +1,10 @@
+[package]
+name = "sandhawk"
+version = "1.0.0"
+
+[bin]
+name = "sandhawk"
+path = "src/main.nrqba"
+
+[dependencies]
+win32 = { path = "C:/Program Files/Nirqoba/lib/win32" }

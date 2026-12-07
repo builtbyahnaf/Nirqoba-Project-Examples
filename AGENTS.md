@@ -6,7 +6,7 @@
 
 ## 1. Non-Negotiable Core Rules (Read First)
 
-Follow these 20 hard rules on **every** `.nrqba` file you generate. Violating any of them causes an immediate compile error:
+Follow these 21 hard rules on **every** `.nrqba` file you generate. Violating any of them causes an immediate compile error:
 
 1. **File extension is always `.nrqba`.** Never use `.nrq`, `.nq`, or `.nrb` (`NRQ5007`).
 2. **Return type comes BEFORE `function`.** Write `int function add(int a, int b)`, `public void function run()`, `async int function fetch()`. Inside `class` bodies, both `public int function next()` and `public function next() -> int` are valid. **Never** write `fn add(a: int) -> int` at top level.
@@ -33,6 +33,7 @@ Follow these 20 hard rules on **every** `.nrqba` file you generate. Violating an
 18. **Use `interface` + `impl`, not `trait`.** `trait` is reserved post-1.0 (`NRQ3036`). Write `interface Foo { ... }` and `impl Foo for Bar { ... }`. Standard operator traits (`Add`, `Sub`, `Eq`) and `Drop` are implemented via `impl Add for T`, `impl Drop for T`.
 19. **Entry point `main` takes zero parameters.** Write `int function main() { return 0; }` or `void function main() { }`. Read CLI arguments and environment variables via `import env;`: `env.args()`, `env.var("KEY")`, `env.exit(code)`.
 20. **FFI calling conventions & string escapes:** Annotate Win32 FFI declarations with `extern "C" __stdcall` (or `extern "stdcall"` / `extern "system"`) and C variadics with `extern "C" __cdecl` (never combine `__stdcall` with `...`). String and char literals support `\e` (`0x1B`) and `\xNN` two-digit hex escapes for ANSI/VT sequences.
+21. **String `+` requires two strings; `file.read_text` returns `string`.** Writing `"" + int_val` is rejected (`NRQ3015`: operator `'+'` requires numeric operands when either side is non-string; there is no implicit `int -> string` coercion). Serialize integers to ASCII digit bytes via `list.List<uint8>` + `fs.write_bytes` (or format via `extern "C" __cdecl` `snprintf`). Built-in `file.read_text(path)` returns a borrowed process-lifetime `string` (not `string_owned`); use `file.read_text_owned(path)` for `string_owned` or `fs.read_bytes(path)` for owned byte buffers.
 
 ---
 
@@ -221,12 +222,12 @@ int function main() {
 | `import math;` | `PI`, `TAU`, `HALF_PI`, `E`, `sin`, `cos`, `tan`, `sqrt`, `atan2`, `pow`, `abs`, `floor`, `ceil`, `round`, `fmod`, float32 `sinf`/`cosf`/`tanf`/`sqrtf`/`atan2f`/`powf`/`absf`/`floorf`/`ceilf`, `deg_to_rad`, `rad_to_deg`, `clamp`, `lerp`, `Vec2` (`vec2_new`, `vec2_add`, `vec2_sub`, `vec2_scale`, `vec2_dot`, `vec2_length`, `vec2_normalize`) |
 | `import env;` | `env.args() -> list.List<string_owned>`, `env.var(string) -> result.Result<string_owned, int>`, `env.exit(int)` |
 | `import time;` | `time.sleep_ms(int32)` (synchronous blocking OS sleep; in projects depending on `lib/win32`, `import time;` resolves to `lib/win32/time.nrqba` `Timer`) |
-| `import random;` | `random.Rng` (`seed`, `next_u64`, `range_int`, `next_double`) |
-| `import terminal;` | `terminal.Terminal`, `terminal.KeyEvent`, raw console mode, ANSI/TrueColor output, non-blocking key polling |
+| `import random;` | `random.Rng` (`new(uint64)`, `with_stream(uint64, uint64)`, `next_u32()`, `next_u64()`, `next_int()`, `range(int, int)`, `next_double()`, `next_bool()`) |
+| `import terminal;` | `terminal.Terminal` (`new`, `is_tty`, `is_raw_mode`, `enable_raw_mode`, `disable_raw_mode`, `write_ansi`, `clear_screen`, `move_cursor`, `set_fg_rgb`, `set_bg_rgb`, `reset_style`, `hide_cursor`, `show_cursor`, `flush`, `poll_key`), `terminal.KeyEvent` (`is_present`, `is_key_down`, `key_code`, `character`, `modifiers`) |
 | `import option;` | `option.Option<T>` (`Some(T)`, `None`), `option_unwrap_or<T>` |
 | `import result;` | `result.Result<T, E>` (`Ok(T)`, `Err(E)`), `result.ok(v)`, `result.err(e)`, `result_unwrap_or<T, E>`, `.is_ok()`, `.is_err()`, `.unwrap()` |
 
-Built-in intrinsics needing **no `import`**: `print(x)`, `input()`, `sizeof(T)`, `math.sqrt/abs/floor/ceil/sin/cos`, `time.now()`, `system.exit(int)`, `file.read_text/write_text/append_text/exists`, `memory.owned_array<T>`, `memory.array_view<T>`, `memory.allocate<T>`, `memory.deallocate`, `drop.in_place<T>`, `gc.collect()`.
+Built-in intrinsics needing **no `import`**: `print(x)`, `input()`, `sizeof(T)`, `math.sqrt/abs/floor/ceil/sin/cos`, `time.now()`, `system.exit(int)`, `file.read_text(path) -> string` (borrowed process-lifetime; use `file.read_text_owned(path) -> string_owned` for owned text), `file.write_text/append_text/exists`, `memory.owned_array<T>`, `memory.array_view<T>`, `memory.allocate<T>`, `memory.deallocate`, `drop.in_place<T>`, `gc.collect()`.
 
 ---
 
@@ -236,13 +237,13 @@ Add `win32 = { path = "<path>/lib/win32" }` under `[dependencies]` in `Nirqoba.t
 
 | Import | Key Types & Functions |
 |---|---|
-| `import types;` | `HWND`, `HDC`, `HINSTANCE`, `UINT`, `DWORD`, `WORD`, `BOOL`, `LONG`, `WPARAM`, `LPARAM`, `LRESULT`, `LPCSTR`, `LPVOID`, `WNDPROC`, `@repr(C)` `POINT` (8B), `BITMAPINFOHEADER` (40B), `BITMAPINFO` (44B), `MSG` (48B), `WNDCLASSEXA` (80B), `WM_*`, `PM_REMOVE`, `GWLP_USERDATA`, `BI_RGB`, `DIB_RGB_COLORS` |
-| `import user32;` | `GetModuleHandleA`, `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`, `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`, `DefWindowProcA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `GetWindowLongPtrA`, `SetWindowLongPtrA`, `GetAsyncKeyState`, `GetDC`, `ReleaseDC`, `VK_*`, `is_key_down(int32)` |
+| `import types;` | `HWND`, `HDC`, `HINSTANCE`, `UINT`, `DWORD`, `WORD`, `BOOL`, `LONG`, `WPARAM`, `LPARAM`, `LRESULT`, `LPCSTR`, `LPVOID`, `WNDPROC`, `@repr(C)` `POINT` (8B), `RECT` (16B), `BITMAPINFOHEADER` (40B), `BITMAPINFO` (44B), `MSG` (48B), `WNDCLASSEXA` (80B), `WM_*`, `PM_REMOVE`, `GWLP_USERDATA`, `BI_RGB`, `DIB_RGB_COLORS`, `SRCCOPY`, `COLORONCOLOR`, `HALFTONE` |
+| `import user32;` | `GetModuleHandleA`, `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DestroyWindow`, `ShowWindow`, `PeekMessageA`, `TranslateMessage`, `DispatchMessageA`, `DefWindowProcA`, `PostMessageA`, `SendMessageA`, `PostQuitMessage`, `GetWindowLongPtrA`, `SetWindowLongPtrA`, `GetAsyncKeyState`, `GetDC`, `ReleaseDC`, `GetClientRect`, `VK_*`, `is_key_down(int32)` |
 | `import kernel32;` | `QueryPerformanceCounter`, `QueryPerformanceFrequency` |
-| `import gdi32;` | `SetDIBitsToDevice` |
+| `import gdi32;` | `SetDIBitsToDevice`, `SetStretchBltMode`, `StretchDIBits` |
 | `import audio;` | `PlaySoundA`, `SND_FILENAME`, `SND_ASYNC`, `SND_NODEFAULT`, `SND_LOOP`, `play_sound(string)`, `play_sound_loop(string)`, `stop_sound()` |
 | `import time;` | `time.Timer` (`create`, `tick_seconds`, `tick_ms`, `elapsed_seconds`, `frequency`, `reset`) |
-| `import graphics;` | `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `resize`, `present`, `width`, `height`, `pixel_count`), `blend_argb_pixel` |
+| `import graphics;` | `graphics.PixelBuffer` (`create`, `pack_rgb`, `pack_argb`, `clear`, `set_pixel`, `get_pixel`, `fill_rect`, `draw_circle`, `fill_gradient`, `blit_alpha`, `data`, `data_mut`, `resize`, `present`, `present_scaled`, `present_rect`, `width`, `height`, `pixel_count`), `blend_argb_pixel` |
 | `import win32;` | `win32.window_proc`, `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`) |
 
 ---

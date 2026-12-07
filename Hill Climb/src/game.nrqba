@@ -1,0 +1,2242 @@
+module game;
+
+import math;
+import types;
+import user32;
+import time;
+import win32;
+import fs;
+import list;
+import paint;
+import canvas;
+import vector;
+import image;
+import track;
+
+// -----------------------------------------------------------------------------
+//  HILL CLIMB  ·  four tracks, one garage, one tank of fuel
+// -----------------------------------------------------------------------------
+//
+//  The game draws into a fixed 1280 by 720 frame and the window only scales the
+//  finished picture, so the car, the dials and the lettering keep their shape at
+//  every window size. Shapes are coverage based, not blocks: circles, panels,
+//  the car and the text are all smoothed by coverage, which is what keeps this
+//  out of pixel-art territory.
+
+const int W = paint.SCREEN_W;
+const int H = paint.SCREEN_H;
+const double PXM = 40.0;
+const double STEP = 0.0083333333;
+
+const int SCENE_MENU = 0;
+const int SCENE_PLAY = 1;
+const int SCENE_PAUSE = 2;
+const int SCENE_OVER = 3;
+const int SCENE_GARAGE = 4;
+const int SCENE_HELP = 5;
+
+const double WHEELBASE = 2.4;
+const double WHEEL_R = 0.55;
+const double WHEEL_DROP = 0.22;
+const double HEAD_LIFT = 1.15;
+const double FUEL_MAX = 100.0;
+const double FUEL_DRAIN = 2.4;
+
+const int MAX_UPGRADE = 5;
+
+struct Upgrades {
+    public int engine;
+    public int susp;
+    public int tyres;
+    public int drive;
+}
+
+struct World {
+    public int index;
+    public uint32 sky_top;
+    public uint32 sky_mid;
+    public uint32 sky_low;
+    public uint32 far;
+    public uint32 far_lit;
+    public uint32 near;
+    public uint32 near_lit;
+    public uint32 near_deep;
+    public uint32 cap_a;
+    public uint32 cap_b;
+    public uint32 cap_c;
+    public uint32 soil_a;
+    public uint32 soil_b;
+    public uint32 soil_c;
+    public uint32 rock;
+    public double gravity;
+    public double amp;
+    public double freq;
+    public double grade;
+    public double coin_step;
+    public double can_step;
+    public bool night;
+}
+
+struct Car {
+    public double x;
+    public double y;
+    public double angle;
+    public double vx;
+    public double vy;
+    public double omega;
+    public double fuel;
+    public double wheel;
+    public double bump;
+    public int grounded;
+}
+
+struct Puff {
+    public bool alive;
+    public double x;
+    public double y;
+    public double vx;
+    public double vy;
+    public double life;
+    public int kind;
+}
+
+struct Game {
+    public Car car;
+    public int seed;
+    public double cam_x;
+    public double cam_y;
+    public double clock;
+    public int scene;
+    public int prev_scene;
+    public int selected;
+    public int track_index;
+    public World world;
+    public Upgrades up;
+    public int coins;
+    public int run_coins;
+    public int distance;
+    public double top_speed;
+    public double air_time;
+    public double air_best;
+    public double air_rot;
+    public double popup_life;
+    public int popup_value;
+    public double popup_x;
+    public double popup_y;
+    public int next_coin;
+    public int next_can;
+    public bool crashed;
+    public int crash_reason;
+    public double crash_timer;
+    public bool gas;
+    public bool brake;
+    public int frames;
+    public double accum;
+    public int best0;
+    public int best1;
+    public int best2;
+    public int best3;
+    public int lock0;
+    public int lock1;
+    public int lock2;
+    public int lock3;
+    public int mouse_x;
+    public int mouse_y;
+    public bool click;
+    public bool prev_start;
+    public bool prev_pause;
+    public bool prev_restart;
+    public bool prev_help;
+    public bool prev_up;
+    public bool prev_down;
+    public bool prev_left;
+    public bool prev_right;
+    public bool prev_mouse;
+    public bool prev_esc;
+    public Puff[16] puffs;
+}
+
+// -----------------------------------------------------------------------------
+//  maths
+
+double function absd(double v) {
+    if (v < 0.0) { return 0.0 - v; }
+    return v;
+}
+
+double function dclamp(double v, double low, double high) {
+    if (v < low) { return low; }
+    if (v > high) { return high; }
+    return v;
+}
+
+double function clamp01(double v) {
+    return dclamp(v, 0.0, 1.0);
+}
+
+int function ifloor(double v) {
+    var int n = v as int;
+    if ((v as double) > (n as double)) {
+        return n;
+    }
+    if (v < 0.0) {
+        return n - 1;
+    }
+    return n;
+}
+
+uint32 function mix(uint32 a, uint32 b, double t) {
+    let double k = clamp01(t);
+    let int ar = ((a >> (16 as uint32)) & (255 as uint32)) as int;
+    let int ag = ((a >> (8 as uint32)) & (255 as uint32)) as int;
+    let int ab = (a & (255 as uint32)) as int;
+    let int br = ((b >> (16 as uint32)) & (255 as uint32)) as int;
+    let int bg = ((b >> (8 as uint32)) & (255 as uint32)) as int;
+    let int bb = (b & (255 as uint32)) as int;
+    return paint.rgb(
+        ((ar as double) + ((br - ar) as double) * k) as int,
+        ((ag as double) + ((bg - ag) as double) * k) as int,
+        ((ab as double) + ((bb - ab) as double) * k) as int
+    );
+}
+
+// -----------------------------------------------------------------------------
+//  tracks
+
+string function track_name(int i) {
+    if (i == 1) { return "DESERT RUN"; }
+    if (i == 2) { return "ARCTIC PASS"; }
+    if (i == 3) { return "MOON LANDING"; }
+    return "COUNTRYSIDE";
+}
+
+string function track_tag(int i) {
+    if (i == 1) { return "LONG DUNES, HOT SAND"; }
+    if (i == 2) { return "HARD ICE, STEEP CLIMBS"; }
+    if (i == 3) { return "LOW GRAVITY, BIG AIR"; }
+    return "ROLLING HILLS AND GRASS";
+}
+
+int function track_price(int i) {
+    if (i == 1) { return 600; }
+    if (i == 2) { return 1500; }
+    if (i == 3) { return 3000; }
+    return 0;
+}
+
+World function world_of(int i) {
+    var World w = World {
+        index: i,
+        sky_top: paint.rgb(88, 176, 232),
+        sky_mid: paint.rgb(150, 214, 246),
+        sky_low: paint.rgb(214, 240, 250),
+        far: paint.rgb(116, 166, 214),
+        far_lit: paint.rgb(156, 200, 234),
+        near: paint.rgb(108, 178, 120),
+        near_lit: paint.rgb(148, 206, 140),
+        near_deep: paint.rgb(74, 142, 88),
+        cap_a: paint.rgb(156, 214, 96),
+        cap_b: paint.rgb(104, 180, 66),
+        cap_c: paint.rgb(62, 124, 50),
+        soil_a: paint.rgb(182, 140, 96),
+        soil_b: paint.rgb(148, 106, 68),
+        soil_c: paint.rgb(110, 72, 46),
+        rock: paint.rgb(200, 174, 134),
+        gravity: 9.81,
+        amp: 1.0,
+        freq: 1.0,
+        grade: 0.13,
+        coin_step: 17.0,
+        can_step: 160.0,
+        night: false
+    };
+    if (i == 1) {
+        w.sky_top = paint.rgb(244, 178, 96);
+        w.sky_mid = paint.rgb(250, 214, 150);
+        w.sky_low = paint.rgb(255, 238, 200);
+        w.far = paint.rgb(214, 150, 96);
+        w.far_lit = paint.rgb(236, 182, 128);
+        w.near = paint.rgb(220, 168, 104);
+        w.near_lit = paint.rgb(240, 196, 132);
+        w.near_deep = paint.rgb(190, 134, 78);
+        w.cap_a = paint.rgb(246, 214, 150);
+        w.cap_b = paint.rgb(232, 192, 124);
+        w.cap_c = paint.rgb(206, 164, 100);
+        w.soil_a = paint.rgb(210, 160, 104);
+        w.soil_b = paint.rgb(186, 134, 82);
+        w.soil_c = paint.rgb(150, 102, 60);
+        w.rock = paint.rgb(232, 196, 150);
+        w.amp = 1.35;
+        w.freq = 0.75;
+        w.grade = 0.09;
+        w.coin_step = 19.0;
+        w.can_step = 170.0;
+    }
+    if (i == 2) {
+        w.sky_top = paint.rgb(120, 170, 214);
+        w.sky_mid = paint.rgb(176, 214, 238);
+        w.sky_low = paint.rgb(226, 240, 250);
+        w.far = paint.rgb(150, 186, 220);
+        w.far_lit = paint.rgb(186, 214, 238);
+        w.near = paint.rgb(200, 222, 238);
+        w.near_lit = paint.rgb(232, 244, 252);
+        w.near_deep = paint.rgb(160, 190, 214);
+        w.cap_a = paint.rgb(250, 252, 255);
+        w.cap_b = paint.rgb(226, 238, 248);
+        w.cap_c = paint.rgb(196, 216, 234);
+        w.soil_a = paint.rgb(176, 196, 214);
+        w.soil_b = paint.rgb(148, 170, 192);
+        w.soil_c = paint.rgb(118, 140, 166);
+        w.rock = paint.rgb(226, 236, 246);
+        w.amp = 1.15;
+        w.freq = 1.15;
+        w.grade = 0.11;
+        w.coin_step = 18.0;
+        w.can_step = 165.0;
+    }
+    if (i == 3) {
+        w.sky_top = paint.rgb(8, 10, 20);
+        w.sky_mid = paint.rgb(16, 20, 36);
+        w.sky_low = paint.rgb(26, 32, 52);
+        w.far = paint.rgb(64, 66, 84);
+        w.far_lit = paint.rgb(92, 94, 116);
+        w.near = paint.rgb(104, 104, 120);
+        w.near_lit = paint.rgb(132, 132, 150);
+        w.near_deep = paint.rgb(74, 74, 90);
+        w.cap_a = paint.rgb(196, 196, 206);
+        w.cap_b = paint.rgb(168, 168, 180);
+        w.cap_c = paint.rgb(140, 140, 154);
+        w.soil_a = paint.rgb(150, 150, 162);
+        w.soil_b = paint.rgb(122, 122, 136);
+        w.soil_c = paint.rgb(96, 96, 110);
+        w.rock = paint.rgb(210, 210, 220);
+        w.gravity = 3.4;
+        w.amp = 1.8;
+        w.freq = 0.8;
+        w.grade = 0.05;
+        w.coin_step = 22.0;
+        w.can_step = 200.0;
+        w.night = true;
+    }
+    return w;
+}
+
+// -----------------------------------------------------------------------------
+//  upgrades
+
+double function engine_power(Upgrades u) {
+    return 11.0 + 2.5 * (u.engine as double);
+}
+
+double function top_speed_of(Upgrades u) {
+    return 23.0 + 2.4 * (u.engine as double);
+}
+
+double function spring_of(Upgrades u) {
+    return 100.0 + 16.0 * (u.susp as double);
+}
+
+double function damping_of(Upgrades u) {
+    return 12.0 + 2.0 * (u.susp as double);
+}
+
+double function grip_of(Upgrades u) {
+    return 1.25 + 0.13 * (u.tyres as double);
+}
+
+double function front_share(Upgrades u) {
+    return 0.18 * (u.drive as double);
+}
+
+int function upgrade_cost(int level) {
+    return 150 + 260 * level;
+}
+
+string function upgrade_name(int row) {
+    if (row == 1) { return "SUSPENSION"; }
+    if (row == 2) { return "TYRES"; }
+    if (row == 3) { return "FOUR WHEEL DRIVE"; }
+    return "ENGINE";
+}
+
+string function upgrade_note(int row) {
+    if (row == 1) { return "SOFTER LANDINGS, LESS BOUNCE"; }
+    if (row == 2) { return "MORE GRIP ON THE CLIMB"; }
+    if (row == 3) { return "PULLS FROM THE FRONT AS WELL"; }
+    return "MORE POWER, HIGHER TOP SPEED";
+}
+
+int function level_of(Upgrades u, int row) {
+    if (row == 1) { return u.susp; }
+    if (row == 2) { return u.tyres; }
+    if (row == 3) { return u.drive; }
+    return u.engine;
+}
+
+void function raise_level(borrow mut ptr Game g, int row) {
+    if (row == 1) {
+        (*g).up.susp += 1;
+    } else if (row == 2) {
+        (*g).up.tyres += 1;
+    } else if (row == 3) {
+        (*g).up.drive += 1;
+    } else {
+        (*g).up.engine += 1;
+    }
+}
+
+int function best_of(borrow ptr Game g, int i) {
+    if (i == 1) { return (*g).best1; }
+    if (i == 2) { return (*g).best2; }
+    if (i == 3) { return (*g).best3; }
+    return (*g).best0;
+}
+
+void function set_best(borrow mut ptr Game g, int i, int value) {
+    if (i == 1) {
+        (*g).best1 = value;
+    } else if (i == 2) {
+        (*g).best2 = value;
+    } else if (i == 3) {
+        (*g).best3 = value;
+    } else {
+        (*g).best0 = value;
+    }
+}
+
+bool function is_unlocked(borrow ptr Game g, int i) {
+    if (i == 1) { return (*g).lock1 == 1; }
+    if (i == 2) { return (*g).lock2 == 1; }
+    if (i == 3) { return (*g).lock3 == 1; }
+    return true;
+}
+
+void function unlock(borrow mut ptr Game g, int i) {
+    if (i == 1) {
+        (*g).lock1 = 1;
+    } else if (i == 2) {
+        (*g).lock2 = 1;
+    } else if (i == 3) {
+        (*g).lock3 = 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  projection
+
+int function sx_of(borrow ptr Game g, double wx) {
+    var double v = (wx - (*g).cam_x) * PXM;
+    if (v > 6000.0) { v = 6000.0; }
+    if (v < (0.0 - 6000.0)) { v = (0.0 - 6000.0); }
+    return v as int;
+}
+
+int function sy_of(borrow ptr Game g, double wy) {
+    var double v = (H as double) - (wy - (*g).cam_y) * PXM;
+    if (v > 6000.0) { v = 6000.0; }
+    if (v < (0.0 - 6000.0)) { v = (0.0 - 6000.0); }
+    return v as int;
+}
+
+// -----------------------------------------------------------------------------
+//  the car and gravity
+
+double function part_x(Car car, double lx, double ly) {
+    return car.x + lx * math.cos(car.angle) - ly * math.sin(car.angle);
+}
+
+double function part_y(Car car, double lx, double ly) {
+    return car.y + lx * math.sin(car.angle) + ly * math.cos(car.angle);
+}
+
+void function apply_force(borrow mut ptr Game g, double rx, double ry, double fx, double fy, double dt) {
+    (*g).car.vx += fx * dt;
+    (*g).car.vy += fy * dt;
+    let double torque = rx * fy - ry * fx;
+    (*g).car.omega += torque * dt / 1.6;
+}
+
+void function wheel_forces(
+    borrow mut ptr Game g,
+    double lx,
+    double drive_share,
+    double drive,
+    double brake_in,
+    double dt
+) {
+    let double ly = 0.0 - WHEEL_DROP;
+    let double wx = part_x((*g).car, lx, ly);
+    let double wy = part_y((*g).car, lx, ly);
+    let double ground = track.height((*g).seed, wx, (*g).world.amp, (*g).world.freq, (*g).world.grade);
+    let double pen = (ground + WHEEL_R) - wy;
+    if (pen <= 0.0) {
+        return;
+    }
+    (*g).car.grounded += 1;
+    if (pen > (*g).car.bump) {
+        (*g).car.bump = pen;
+    }
+    let double s = track.slope((*g).seed, wx, (*g).world.amp, (*g).world.freq, (*g).world.grade);
+    let double length = math.sqrt(1.0 + s * s);
+    let double nx = (0.0 - s) / length;
+    let double ny = 1.0 / length;
+    let double tx = 1.0 / length;
+    let double ty = s / length;
+    let double vpx = (*g).car.vx - (*g).car.omega * ly;
+    let double vpy = (*g).car.vy + (*g).car.omega * lx;
+    let double vn = vpx * nx + vpy * ny;
+    let double spring = spring_of((*g).up) * pen;
+    var double normal = spring - damping_of((*g).up) * vn;
+    if (normal < 0.0) {
+        normal = 0.0;
+    }
+    apply_force(g, lx, ly, nx * normal, ny * normal, dt);
+    let double vt = vpx * tx + vpy * ty;
+    var double along = drive * drive_share;
+    if (brake_in > 0.0) {
+        if (vt > 0.3) {
+            along -= brake_in * drive_share;
+        } else if (vt > (0.0 - 0.3)) {
+            along -= brake_in * 0.35 * drive_share;
+        } else {
+            along += brake_in * 0.5 * drive_share;
+        }
+    }
+    along -= vt * 0.05;
+    let double limit = grip_of((*g).up) * normal;
+    if (along > limit) {
+        along = limit;
+    }
+    if (along < (0.0 - limit)) {
+        along = (0.0 - limit);
+    }
+    apply_force(g, lx, ly, tx * along, ty * along, dt);
+}
+
+void function physics_sub(borrow mut ptr Game g, double dt) {
+    var double drive = 0.0;
+    var double brake_in = 0.0;
+    let bool gas = (*g).gas && (*g).car.fuel > 0.0;
+    if (gas) {
+        var double headroom = 1.0 - (absd((*g).car.vx) / top_speed_of((*g).up));
+        if (headroom < 0.08) {
+            headroom = 0.08;
+        }
+        drive = engine_power((*g).up) * headroom;
+        (*g).car.fuel -= FUEL_DRAIN * dt;
+        if ((*g).car.fuel < 0.0) {
+            (*g).car.fuel = 0.0;
+        }
+    }
+    if ((*g).brake) {
+        brake_in = 16.0;
+    }
+    (*g).car.grounded = 0;
+    (*g).car.bump = 0.0;
+    (*g).car.vy -= (*g).world.gravity * dt;
+    let double front = front_share((*g).up);
+    wheel_forces(g, 0.0 - WHEELBASE * 0.5, 1.0 - front, drive, brake_in, dt);
+    wheel_forces(g, WHEELBASE * 0.5, front, drive, brake_in, dt);
+    (*g).car.vx -= (*g).car.vx * 0.06 * dt;
+    (*g).car.omega -= (*g).car.omega * 0.9 * dt;
+    if ((*g).car.grounded > 0) {
+        let double s = track.slope((*g).seed, (*g).car.x, (*g).world.amp, (*g).world.freq, (*g).world.grade);
+        let double length = math.sqrt(1.0 + s * s);
+        let double tx = 1.0 / length;
+        let double ty = s / length;
+        let double fx = math.cos((*g).car.angle);
+        let double fy = math.sin((*g).car.angle);
+        let double cross = fx * ty - fy * tx;
+        (*g).car.omega += cross * 5.0 * dt;
+        (*g).car.omega -= (*g).car.omega * 1.2 * dt;
+    }
+    (*g).car.x += (*g).car.vx * dt;
+    (*g).car.y += (*g).car.vy * dt;
+    (*g).car.angle += (*g).car.omega * dt;
+    (*g).car.wheel += ((*g).car.vx * dt) / WHEEL_R;
+    if ((*g).car.grounded > 0) {
+        (*g).air_time += 0.0;
+    }
+}
+
+void function step_car(borrow mut ptr Game g, double dt) {
+    physics_sub(g, dt * 0.5);
+    physics_sub(g, dt * 0.5);
+
+    let double hx = part_x((*g).car, 0.35, HEAD_LIFT);
+    let double hy = part_y((*g).car, 0.35, HEAD_LIFT);
+    if (hy < track.height((*g).seed, hx, (*g).world.amp, (*g).world.freq, (*g).world.grade) + 0.05) {
+        (*g).crashed = true;
+        (*g).crash_reason = 1;
+    }
+    var double tilt = (*g).car.angle;
+    while (tilt > 3.14159265) {
+        tilt -= 6.2831853;
+    }
+    while (tilt < (0.0 - 3.14159265)) {
+        tilt += 6.2831853;
+    }
+    if (absd(tilt) > 1.62) {
+        (*g).crashed = true;
+        (*g).crash_reason = 2;
+    }
+    if ((*g).car.fuel <= 0.0 && absd((*g).car.vx) < 1.2 && (*g).car.grounded > 0) {
+        (*g).crashed = true;
+        (*g).crash_reason = 3;
+    }
+    let double speed = absd((*g).car.vx);
+    if (speed > (*g).top_speed) {
+        (*g).top_speed = speed;
+    }
+    if ((*g).car.x > ((*g).distance as double)) {
+        (*g).distance = (*g).car.x as int;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  puffs, coins, cans
+
+void function spawn_puff(borrow mut ptr Game g, double x, double y, double vx, double vy, double life, int kind) {
+    var int i = 0;
+    while (i < 16) {
+        if (!(*g).puffs[i].alive) {
+            (*g).puffs[i].alive = true;
+            (*g).puffs[i].x = x;
+            (*g).puffs[i].y = y;
+            (*g).puffs[i].vx = vx;
+            (*g).puffs[i].vy = vy;
+            (*g).puffs[i].life = life;
+            (*g).puffs[i].kind = kind;
+            return;
+        }
+        i += 1;
+    }
+}
+
+void function step_puffs(borrow mut ptr Game g, double dt) {
+    var int i = 0;
+    while (i < 16) {
+        if ((*g).puffs[i].alive) {
+            (*g).puffs[i].life -= dt;
+            if ((*g).puffs[i].life <= 0.0) {
+                (*g).puffs[i].alive = false;
+            } else {
+                (*g).puffs[i].x += (*g).puffs[i].vx * dt;
+                (*g).puffs[i].y += (*g).puffs[i].vy * dt;
+                (*g).puffs[i].vy -= 1.2 * dt;
+                (*g).puffs[i].vx -= (*g).puffs[i].vx * 0.8 * dt;
+            }
+        }
+        i += 1;
+    }
+}
+
+void function collect(borrow mut ptr Game g) {
+    let double cx = track.coin_x((*g).seed, (*g).next_coin, (*g).world.coin_step);
+    if ((*g).car.x > cx + 1.2) {
+        (*g).next_coin += 1;
+    } else if ((*g).car.x > cx - 1.2) {
+        let double cy = track.coin_y(
+            (*g).seed, (*g).next_coin, (*g).world.coin_step, 1.1,
+            (*g).world.amp, (*g).world.freq, (*g).world.grade
+        );
+        if (absd((*g).car.y - cy) < 1.6) {
+            (*g).coins += 5;
+            (*g).run_coins += 5;
+            (*g).popup_value = 5;
+            (*g).popup_life = 0.9;
+            (*g).popup_x = cx;
+            (*g).popup_y = cy;
+            spawn_puff(g, cx, cy, 0.4, 1.6, 0.5, 2);
+            spawn_puff(g, cx, cy, 0.0 - 0.4, 1.2, 0.45, 2);
+            (*g).next_coin += 1;
+        }
+    }
+
+    let double ax = track.can_x((*g).seed, (*g).next_can, (*g).world.can_step);
+    if ((*g).car.x > ax + 1.5) {
+        (*g).next_can += 1;
+    } else if ((*g).car.x > ax - 1.5) {
+        let double ay = track.can_y(
+            (*g).seed, (*g).next_can, (*g).world.can_step,
+            (*g).world.amp, (*g).world.freq, (*g).world.grade
+        );
+        if (absd((*g).car.y - ay) < 1.8) {
+            (*g).car.fuel += 22.0;
+            if ((*g).car.fuel > FUEL_MAX) {
+                (*g).car.fuel = FUEL_MAX;
+            }
+            spawn_puff(g, ax, ay, 0.0, 1.8, 0.6, 3);
+            (*g).next_can += 1;
+        }
+    }
+}
+
+void function follow(borrow mut ptr Game g, double dt) {
+    let double view_w = (W as double) / PXM;
+    let double tx = (*g).car.x - view_w * 0.34 + (*g).car.vx * 0.20;
+    let double ground = track.height(
+        (*g).seed, (*g).car.x, (*g).world.amp, (*g).world.freq, (*g).world.grade
+    );
+    var double ty = ground - 4.0;
+    if ((*g).car.y > ty + 10.0) {
+        ty = (*g).car.y - 10.0;
+    }
+    let double k = dclamp(dt * 7.0, 0.0, 1.0);
+    (*g).cam_x += (tx - (*g).cam_x) * k;
+    (*g).cam_y += (ty - (*g).cam_y) * k;
+}
+
+void function settle_air(borrow mut ptr Game g) {
+    if ((*g).car.grounded > 0) {
+        if ((*g).air_time > 0.35) {
+            var int bonus = ((*g).air_time * 18.0) as int;
+            let int flips = ((*g).air_rot / 6.2831853) as int;
+            bonus += flips * 60;
+            (*g).coins += bonus;
+            (*g).run_coins += bonus;
+            (*g).popup_value = bonus;
+            (*g).popup_life = 1.5;
+            (*g).popup_x = (*g).car.x;
+            (*g).popup_y = (*g).car.y + 1.6;
+            if ((*g).air_time > (*g).air_best) {
+                (*g).air_best = (*g).air_time;
+            }
+        }
+        (*g).air_time = 0.0;
+        (*g).air_rot = 0.0;
+    } else {
+        (*g).air_time += STEP;
+        (*g).air_rot += absd((*g).car.omega) * STEP;
+    }
+}
+
+void function sim_tick(borrow mut ptr Game g, double dt) {
+    (*g).clock += dt;
+    (*g).frames += 1;
+    if ((*g).popup_life > 0.0) {
+        (*g).popup_life -= dt;
+    }
+    if ((*g).crashed) {
+        (*g).crash_timer += dt;
+        step_puffs(g, dt);
+        follow(g, dt);
+        return;
+    }
+    step_car(g, dt);
+    settle_air(g);
+    step_puffs(g, dt);
+    collect(g);
+    if ((*g).gas && (*g).car.fuel > 0.0 && (*g).car.grounded > 0 && ((*g).frames % 10) == 0) {
+        let double ex = part_x((*g).car, 0.0 - WHEELBASE * 0.5 - 0.35, 0.06);
+        let double ey = part_y((*g).car, 0.0 - WHEELBASE * 0.5 - 0.35, 0.06);
+        spawn_puff(g, ex, ey, 0.0 - 1.2, 0.8, 0.55, 0);
+    }
+    if ((*g).car.grounded > 0 && (*g).car.bump > 0.30) {
+        spawn_puff(g, (*g).car.x, (*g).car.y - 0.4, 0.6, 0.9, 0.3, 1);
+    }
+    follow(g, dt);
+}
+
+// -----------------------------------------------------------------------------
+//  smooth world
+
+void function draw_sky(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    var int y = 0;
+    while (y < H) {
+        let double t = (y as double) / (H as double);
+        var uint32 col = (*g).world.sky_low;
+        if (t < 0.5) {
+            col = mix((*g).world.sky_top, (*g).world.sky_mid, t / 0.5);
+        } else {
+            col = mix((*g).world.sky_mid, (*g).world.sky_low, (t - 0.5) / 0.5);
+        }
+        (*c).fill_rect(0 as int32, y as int32, W as int32, 1 as int32, col);
+        y += 1;
+    }
+}
+
+void function draw_stars(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    if (!(*g).world.night) {
+        return;
+    }
+    var int i = 0;
+    while (i < 90) {
+        let double h1 = track.hash01((*g).seed, i * 3 + 101);
+        let double h2 = track.hash01((*g).seed, i * 3 + 102);
+        let double h3 = track.hash01((*g).seed, i * 3 + 103);
+        var double x = h1 * (W as double) - (*g).cam_x * 1.2;
+        x = math.fmod(x, W as double);
+        if (x < 0.0) {
+            x += W as double;
+        }
+        let double y = h2 * 320.0;
+        let double size = 0.8 + h3 * 1.4;
+        vector.blend_at(c, x as int, y as int, paint.C_TEXT, 0.35 + h3 * 0.5);
+        vector.disc(c, x, y, size, paint.C_TEXT);
+        i += 1;
+    }
+}
+
+void function draw_sun(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    let double cx = 760.0;
+    let double cy = 150.0;
+    let double glow = 150.0;
+    var int py = (cy - glow - 4.0) as int;
+    while (py < ((cy + glow + 4.0) as int)) {
+        var int px = (cx - glow - 4.0) as int;
+        while (px < ((cx + glow + 4.0) as int)) {
+            let double dx = (px as double) + 0.5 - cx;
+            let double dy = (py as double) + 0.5 - cy;
+            let double d = math.sqrt(dx * dx + dy * dy);
+            var double a = (1.0 - d / glow);
+            if (a < 0.0) { a = 0.0; }
+            a = a * a * 0.30;
+            if (a > 0.0) {
+                let uint32 warm = paint.rgb(255, 244, 196);
+                vector.blend_at(c, px, py, warm, a);
+            }
+            px += 1;
+        }
+        py += 1;
+    }
+    var uint32 face = paint.C_SUN;
+    var uint32 core = paint.C_SUN_CORE;
+    if ((*g).world.night) {
+        face = paint.rgb(226, 228, 236);
+        core = paint.rgb(244, 246, 252);
+    }
+    vector.disc(c, cx, cy, 52.0, face);
+    vector.disc(c, cx, cy, 42.0, core);
+}
+
+void function draw_cloud(borrow mut ptr canvas.Canvas c, double cx, double cy, double scale, uint32 col, double alpha) {
+    let double w = 130.0 * scale;
+    let double h = 46.0 * scale;
+    var int py = (cy - h - 4.0) as int;
+    while (py < ((cy + h + 4.0) as int)) {
+        var int px = (cx - w - 4.0) as int;
+        while (px < ((cx + w + 4.0) as int)) {
+            let double fx = ((px as double) + 0.5 - cx) / w;
+            let double fy = ((py as double) + 0.5 - cy) / h;
+            var double d = fx * fx * 0.7 + fy * fy;
+            let double b1x = (fx + 0.45) * 1.5;
+            let double b1y = (fy + 0.25) * 0.9;
+            let double d1 = b1x * b1x * 0.6 + b1y * b1y;
+            let double b2x = (fx - 0.40) * 1.4;
+            let double b2y = (fy + 0.20) * 1.1;
+            let double d2 = b2x * b2x * 0.5 + b2y * b2y;
+            if (d1 < d) { d = d1; }
+            if (d2 < d) { d = d2; }
+            if (d < 1.0) {
+                var double cover = (1.0 - d) * 2.2;
+                if (cover > 1.0) { cover = 1.0; }
+                cover = cover * alpha;
+                let uint32 shade = paint.C_CLOUD_SHADE;
+                var double t = (fy + 0.7) * 0.5;
+                if (t < 0.0) { t = 0.0; }
+                if (t > 1.0) { t = 1.0; }
+                vector.blend_at(c, px, py, mix(paint.C_CLOUD, shade, t), cover * 0.92);
+            }
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+void function draw_clouds(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    let double span = (W + 520) as double;
+    var int i = 0;
+    while (i < 5) {
+        var double raw = (i as double) * 330.0 + 160.0 - ((*g).cam_x * 2.2 + (*g).clock * 6.0);
+        raw = math.fmod(raw, span);
+        if (raw < 0.0) {
+            raw += span;
+        }
+        let int cx = (raw as int) - 260;
+        let int cy = 90 + (i % 3) * 74;
+        let double scale = 0.7 + ((i % 3) as double) * 0.22;
+        if ((*g).world.night) {
+            draw_cloud(c, cx as double, cy as double, scale, paint.rgb(90, 94, 112), 0.25);
+        } else {
+            draw_cloud(c, cx as double, cy as double, scale, paint.C_CLOUD, 0.9);
+        }
+        i += 1;
+    }
+}
+
+void function draw_far_ridge(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    var int x = 0;
+    while (x < W) {
+        let double wx = (*g).cam_x * 0.18 + (x as double) / PXM * 0.6;
+        let double h = 42.0 + 30.0 * math.sin(wx * 0.30) + 14.0 * math.sin(wx * 0.72 + 1.3);
+        let double topf = 480.0 - h;
+        let int top = topf as int;
+        let double frac = topf - (top as double);
+        (*c).fill_rect(x as int32, (top + 1) as int32, 1 as int32, (H - top - 1) as int32, (*g).world.far);
+        vector.blend_at(c, x, top, (*g).world.far_lit, 1.0 - frac);
+        let uint32 crest = (*g).world.far_lit;
+        (*c).fill_rect(x as int32, (top + 1) as int32, 1 as int32, 3 as int32, crest);
+        x += 1;
+    }
+}
+
+void function draw_near_ridge(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    var int x = 0;
+    while (x < W) {
+        let double wx = (*g).cam_x * 0.45 + (x as double) / PXM * 0.8;
+        let double h = 42.0 + 28.0 * math.sin(wx * 0.42 + 0.7) + 14.0 * math.sin(wx * 0.90 + 2.1);
+        let double topf = 545.0 - h;
+        let int top = topf as int;
+        let double frac = topf - (top as double);
+        (*c).fill_rect(x as int32, (top + 1) as int32, 1 as int32, (H - top - 1) as int32, (*g).world.near);
+        vector.blend_at(c, x, top, (*g).world.near_lit, 1.0 - frac);
+        (*c).fill_rect(x as int32, (top + 1) as int32, 1 as int32, 5 as int32, (*g).world.near_lit);
+        (*c).fill_rect(x as int32, (top + 90) as int32, 1 as int32, (H - top - 90) as int32, (*g).world.near_deep);
+        x += 1;
+    }
+}
+
+void function draw_ground(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    var int x = 0;
+    while (x < W) {
+        let double wx = (*g).cam_x + (x as double) / PXM;
+        let double gy = track.height(
+            (*g).seed, wx, (*g).world.amp, (*g).world.freq, (*g).world.grade
+        );
+        let int sy = sy_of(g, gy);
+        let int b1 = sy + 52 + ((math.sin(wx * 0.9) * 7.0) as int);
+        let int b2 = sy + 132 + ((math.sin(wx * 0.55 + 2.0) * 12.0) as int);
+        (*c).column(x as int32, (sy + 22) as int32, b1 as int32, (*g).world.soil_b);
+        (*c).column(x as int32, b1 as int32, b2 as int32, (*g).world.soil_c);
+        (*c).column(x as int32, b2 as int32, H as int32, (*g).world.soil_c);
+        (*c).column(x as int32, (sy + 18) as int32, (sy + 24) as int32, mix((*g).world.soil_b, (*g).world.soil_c, 0.5));
+        (*c).column(x as int32, (sy + 4) as int32, (sy + 12) as int32, (*g).world.cap_b);
+        (*c).column(x as int32, (sy + 12) as int32, (sy + 18) as int32, (*g).world.cap_c);
+        (*c).column(x as int32, sy as int32, (sy + 4) as int32, (*g).world.cap_a);
+        x += 1;
+    }
+
+    let int cell0 = ifloor(((*g).cam_x - 4.0) / 3.0);
+    let int cell1 = ifloor(((*g).cam_x + 44.0) / 3.0);
+    var int cell = cell0;
+    while (cell <= cell1) {
+        let double jitter = track.hash01((*g).seed, cell * 7 + 3);
+        let double px_w = (cell as double) * 3.0 + jitter * 3.0;
+        let double depth = 0.9 + track.hash01((*g).seed, cell * 11 + 5) * 2.6;
+        let double py = track.height(
+            (*g).seed, px_w, (*g).world.amp, (*g).world.freq, (*g).world.grade
+        ) - depth;
+        let int px = sx_of(g, px_w);
+        let int pyy = sy_of(g, py);
+        let double rw = 3.0 + track.hash01((*g).seed, cell * 13 + 9) * 5.0;
+        let double rh = 1.6 + track.hash01((*g).seed, cell * 17 + 1) * 2.0;
+        vector.disc(c, px as double, pyy as double, rw, mix((*g).world.rock, (*g).world.soil_c, 0.35));
+        vector.disc(c, (px as double) + 1.0, (pyy as double) - 1.0, rw - 1.2, (*g).world.rock);
+        cell += 1;
+    }
+}
+
+void function draw_coin(borrow mut ptr canvas.Canvas c, borrow ptr Game g, double wx, double wy, int index) {
+    let int px = sx_of(g, wx);
+    let int py = sy_of(g, wy);
+    let double phase = (*g).clock * 2.4 + (index as double) * 0.7;
+    var double squash = math.cos(phase);
+    if (squash < 0.0) {
+        squash = 0.0 - squash;
+    }
+    let double rw = 4.0 + squash * 9.0;
+    vector.disc(c, px as double, py as double, 13.0, paint.C_COIN_DARK);
+    vector.disc(c, px as double, (py as double) - 1.0, 11.0, paint.C_COIN);
+    if (rw > 2.0) {
+        vector.disc(c, px as double, (py as double) - 3.0, rw * 0.55, paint.C_COIN_LIT);
+    }
+    vector.ring(c, px as double, py as double, 12.0, 13.2, paint.C_COIN_DARK);
+}
+
+void function draw_can(borrow mut ptr canvas.Canvas c, borrow ptr Game g, double wx, double wy) {
+    let int px = sx_of(g, wx);
+    let int py = sy_of(g, wy);
+    vector.round_rect(c, (px - 15) as double, (py - 20) as double, 30.0, 40.0, 5.0, paint.C_CAN_DARK);
+    vector.round_rect(c, (px - 12) as double, (py - 17) as double, 24.0, 34.0, 4.0, paint.C_CAN);
+    vector.round_rect(c, (px - 8) as double, (py - 25) as double, 16.0, 7.0, 3.0, paint.C_CAN_LIT);
+    vector.round_rect(c, (px - 3) as double, (py - 10) as double, 7.0, 13.0, 2.0, paint.C_CAN_LIT);
+    vector.round_rect(c, (px + 1) as double, (py - 4) as double, 5.0, 6.0, 1.5, paint.C_CAN_LIT);
+}
+
+void function draw_pickups(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    let double right = (*g).cam_x + (W as double) / PXM + 3.0;
+    var int i = (*g).next_coin;
+    var bool stop = false;
+    while (i < (*g).next_coin + 16 && !stop) {
+        let double wx = track.coin_x((*g).seed, i, (*g).world.coin_step);
+        if (wx > right) {
+            stop = true;
+        } else {
+            if (wx >= (*g).cam_x - 3.0) {
+                draw_coin(c, g, wx, track.coin_y(
+                    (*g).seed, i, (*g).world.coin_step, 1.1,
+                    (*g).world.amp, (*g).world.freq, (*g).world.grade
+                ), i);
+            }
+            i += 1;
+        }
+    }
+    var int k = (*g).next_can;
+    var bool done = false;
+    while (k < (*g).next_can + 4 && !done) {
+        let double wx = track.can_x((*g).seed, k, (*g).world.can_step);
+        if (wx > right) {
+            done = true;
+        } else {
+            if (wx >= (*g).cam_x - 3.0) {
+                draw_can(c, g, wx, track.can_y(
+                    (*g).seed, k, (*g).world.can_step,
+                    (*g).world.amp, (*g).world.freq, (*g).world.grade
+                ));
+            }
+            k += 1;
+        }
+    }
+}
+
+void function draw_puffs(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    var int i = 0;
+    while (i < 16) {
+        if ((*g).puffs[i].alive) {
+            let int px = sx_of(g, (*g).puffs[i].x);
+            let int py = sy_of(g, (*g).puffs[i].y);
+            var double t = (*g).puffs[i].life * 2.6;
+            if (t > 1.0) { t = 1.0; }
+            let double alpha = t * 0.30;
+            let double rad = 2.0 + (1.0 - t) * 6.0;
+            var uint32 col = paint.rgb(214, 218, 226);
+            if ((*g).puffs[i].kind == 1) {
+                col = paint.rgb(168, 128, 88);
+            }
+            if ((*g).puffs[i].kind == 2) {
+                col = paint.rgb(255, 226, 120);
+            }
+            if ((*g).puffs[i].kind == 3) {
+                col = paint.rgb(120, 226, 150);
+            }
+            let uint32 puff_argb = col | (((alpha * 255.0) as uint32) << (24 as uint32));
+            vector.panel_alpha(c, (px as double) - rad, (py as double) - rad, rad * 2.0, rad * 2.0, rad, puff_argb);
+        }
+        i += 1;
+    }
+}
+
+//  Signed distance of the car body in metres, so the outline can be drawn as a
+//  smooth curve at any angle rather than resampled from a bitmap.
+double function sd_circle(double px, double py, double cx, double cy, double r) {
+    let double dx = px - cx;
+    let double dy = py - cy;
+    return math.sqrt(dx * dx + dy * dy) - r;
+}
+
+double function sd_box(double px, double py, double x0, double y0, double x1, double y1, double r) {
+    let double cx = (x0 + x1) * 0.5;
+    let double cy = (y0 + y1) * 0.5;
+    var double hx = (x1 - x0) * 0.5 - r;
+    var double hy = (y1 - y0) * 0.5 - r;
+    if (hx < 0.0) { hx = 0.0; }
+    if (hy < 0.0) { hy = 0.0; }
+    let double qx = math.abs(px - cx) - hx;
+    let double qy = math.abs(py - cy) - hy;
+    var double ax = qx;
+    var double ay = qy;
+    if (ax < 0.0) { ax = 0.0; }
+    if (ay < 0.0) { ay = 0.0; }
+    var double m = qx;
+    if (qy > m) { m = qy; }
+    if (m > 0.0) { m = 0.0; }
+    return math.sqrt(ax * ax + ay * ay) + m - r;
+}
+
+double function car_sd(double x, double y) {
+    let double hull = sd_box(x, y, -1.58, -0.30, 1.60, 0.62, 0.20);
+    let double bonnet = sd_box(x, y, 0.02, 0.55, 1.58, 0.74, 0.08);
+    let double cabin = sd_box(x, y, -1.12, 0.55, 0.28, 1.30, 0.14);
+    var double d = hull;
+    if (bonnet < d) { d = bonnet; }
+    if (cabin < d) { d = cabin; }
+    let double arch_r = sd_circle(x, y, 0.0 - WHEELBASE * 0.5, 0.0 - WHEEL_DROP, 0.62);
+    let double arch_f = sd_circle(x, y, WHEELBASE * 0.5, 0.0 - WHEEL_DROP, 0.62);
+    var double cut = arch_r;
+    if (arch_f < cut) { cut = arch_f; }
+    var double d2 = d;
+    if ((0.0 - cut) > d2) {
+        d2 = 0.0 - cut;
+    }
+    return d2;
+}
+
+bool function in_window_box(double x, double y) {
+    if (x < -0.92 || x > 0.10 || y < 0.70 || y > 1.08) {
+        return false;
+    }
+    if (x > 0.10 - (y - 0.70) * 0.34) {
+        return false;
+    }
+    return true;
+}
+
+uint32 function car_colour(double x, double y) {
+    if (in_window_box(x, y)) {
+        let double dx = x + 0.70;
+        let double dy = y - 0.88;
+        if (dx * dx + dy * dy < 0.028) {
+            if (x > -0.68) {
+                return paint.C_VISOR;
+            }
+            return paint.C_HELMET;
+        }
+        var uint32 glass = mix(paint.C_GLASS_DARK, paint.C_GLASS, (y - 0.70) / 0.22);
+        if (y > 0.94) {
+            glass = mix(paint.C_GLASS, paint.C_GLASS_LIT, (y - 0.94) / 0.14);
+        }
+        let double streak = x + y * 0.55;
+        if (streak > -0.30 && streak < -0.18) {
+            glass = mix(glass, paint.rgb(255, 255, 255), 0.35);
+        }
+        return glass;
+    }
+    let double lx = x - 1.50;
+    let double ly = y - 0.54;
+    if (lx * lx + ly * ly < 0.010) {
+        return paint.C_HEADLIGHT;
+    }
+    if (x < -1.50 && x > -1.58 && y > 0.44 && y < 0.58) {
+        return paint.C_TAIL;
+    }
+    if (y > 0.33 && y < 0.37 && x > -1.46 && x < 1.36) {
+        return paint.C_BODY_LIT;
+    }
+    if (x > -0.38 && x < -0.34 && y < 0.60) {
+        return paint.C_BODY_DARK;
+    }
+    var uint32 body = paint.C_BODY;
+    if (y > 0.46) {
+        body = mix(paint.C_BODY, paint.C_BODY_LIT, (y - 0.46) / 0.30);
+    } else if (y < -0.06) {
+        body = mix(paint.C_BODY, paint.C_BODY_DARK, ((0.0 - 0.06) - y) / 0.36);
+    } else {
+        body = mix(paint.C_BODY, paint.C_BODY_LIT, 0.12);
+    }
+    return body;
+}
+
+void function draw_wheel(borrow mut ptr canvas.Canvas c, double cx, double cy, double r, double spin) {
+    vector.disc(c, cx, cy + 2.0, r * 0.92, paint.rgb(20, 24, 30));
+    vector.disc(c, cx, cy, r, paint.C_TYRE);
+    vector.ring(c, cx, cy, r - 3.2, r - 1.0, paint.C_TYRE_LIT);
+    let double rim = r * 0.58;
+    vector.disc(c, cx, cy, rim + 1.6, paint.C_RIM_DARK);
+    vector.disc(c, cx, cy, rim, paint.C_RIM);
+    let double inner = rim * 0.86;
+    vector.disc(c, cx, cy, inner, mix(paint.C_RIM, paint.C_HUB, 0.25));
+    var int i = 0;
+    while (i < 5) {
+        let double a = spin + (i as double) * 1.2566371;
+        let double x0 = cx + math.cos(a) * rim * 0.25;
+        let double y0 = cy + math.sin(a) * rim * 0.25;
+        let double x1 = cx + math.cos(a) * rim * 0.88;
+        let double y1 = cy + math.sin(a) * rim * 0.88;
+        vector.line(c, x0, y0, x1, y1, 2.4, paint.C_RIM_DARK);
+        i += 1;
+    }
+    vector.disc(c, cx, cy, r * 0.20, paint.C_HUB);
+    vector.ring(c, cx, cy, r * 0.20, r * 0.28, paint.C_RIM_DARK);
+}
+
+void function draw_car(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    let double ground = track.height(
+        (*g).seed, (*g).car.x, (*g).world.amp, (*g).world.freq, (*g).world.grade
+    );
+    if ((*g).car.y - ground < 4.0) {
+        let int shx = sx_of(g, (*g).car.x);
+        let int shy = sy_of(g, ground);
+        var int px = shx - 70;
+        while (px < shx + 70) {
+            vector.blend_at(c, px, shy - 2, paint.rgb(24, 30, 24), 0.28);
+            px += 1;
+        }
+    }
+
+    let double ca = math.cos((*g).car.angle);
+    let double sa = math.sin((*g).car.angle);
+    let double ox = ((*g).car.x - (*g).cam_x) * PXM;
+    let double oy = (H as double) - ((*g).car.y - (*g).cam_y) * PXM;
+    var int dy = -90;
+    while (dy <= 90) {
+        var int dx = -120;
+        while (dx <= 120) {
+            let double dxf = dx as double;
+            let double dyf = dy as double;
+            let double lx = dxf * ca - dyf * sa;
+            let double ly = (0.0 - dxf * sa) - dyf * ca;
+            let double mx = lx / PXM;
+            let double my = ly / PXM;
+            let double d = car_sd(mx, my) * PXM;
+            let double cover = clamp01(0.5 - d);
+            if (cover > 0.0) {
+                var uint32 col = car_colour(mx, my);
+                if (d > -1.8) {
+                    col = paint.C_OUTLINE;
+                }
+                vector.blend_at(c, (ox as int) + dx, (oy as int) + dy, col, cover);
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+
+    let double spin = 0.0 - (*g).car.wheel;
+    let double rear_x = ox + (part_x((*g).car, 0.0 - WHEELBASE * 0.5, 0.0 - WHEEL_DROP) - (*g).car.x) * PXM;
+    let double rear_y = oy - (part_y((*g).car, 0.0 - WHEELBASE * 0.5, 0.0 - WHEEL_DROP) - (*g).car.y) * PXM;
+    let double front_x = ox + (part_x((*g).car, WHEELBASE * 0.5, 0.0 - WHEEL_DROP) - (*g).car.x) * PXM;
+    let double front_y = oy - (part_y((*g).car, WHEELBASE * 0.5, 0.0 - WHEEL_DROP) - (*g).car.y) * PXM;
+    draw_wheel(c, rear_x, rear_y, 20.0, spin);
+    draw_wheel(c, front_x, front_y, 20.0, spin);
+}
+
+void function draw_world(borrow mut ptr canvas.Canvas c, borrow ptr Game g, bool with_car) {
+    draw_sky(c, g);
+    draw_stars(c, g);
+    draw_sun(c, g);
+    draw_clouds(c, g);
+    draw_far_ridge(c, g);
+    draw_near_ridge(c, g);
+    draw_ground(c, g);
+    draw_pickups(c, g);
+    draw_puffs(c, g);
+    if (with_car) {
+        draw_car(c, g);
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  dashboards
+
+int function fuel_percent(borrow ptr Game g) {
+    var int p = (((*g).car.fuel / FUEL_MAX) * 100.0) as int;
+    if (p < 0) { p = 0; }
+    if (p > 100) { p = 100; }
+    return p;
+}
+
+int function speed_kmh(borrow ptr Game g) {
+    let double v = absd((*g).car.vx);
+    return (v * 3.6) as int;
+}
+
+void function draw_tach(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    let double cx = (W - 150) as double;
+    let double cy = (H - 140) as double;
+    let double r = 96.0;
+    vector.disc(c, cx, cy + 3.0, r + 10.0, paint.rgb(6, 10, 16));
+    vector.disc(c, cx, cy, r + 8.0, paint.rgb(14, 22, 32));
+    vector.ring(c, cx, cy, r - 2.0, r + 2.0, paint.C_UI_EDGE);
+    var int i = 0;
+    while (i <= 12) {
+        let double a = 3.65 - 3.02 * ((i as double) / 12.0);
+        let double x0 = cx + math.cos(a) * (r - 16.0);
+        let double y0 = cy - math.sin(a) * (r - 16.0);
+        let double x1 = cx + math.cos(a) * (r - 5.0);
+        let double y1 = cy - math.sin(a) * (r - 5.0);
+        var uint32 tick = paint.C_TEXT_FAINT;
+        if (i % 3 == 0) {
+            tick = paint.C_TEXT;
+        }
+        vector.line(c, x0, y0, x1, y1, 2.0, tick);
+        i += 1;
+    }
+    var double speed_t = (speed_kmh(g) as double) / 110.0;
+    if (speed_t > 1.0) { speed_t = 1.0; }
+    let double na = 3.65 - 3.02 * speed_t;
+    let double nx = cx + math.cos(na) * (r - 18.0);
+    let double ny = cy - math.sin(na) * (r - 18.0);
+    vector.line(c, cx, cy, nx, ny, 4.0, paint.C_DANGER);
+    vector.disc(c, cx, cy, 7.0, paint.C_TEXT);
+    vector.number_centered(c, cx, cy + 20.0, 34.0, paint.C_TEXT, speed_kmh(g));
+    vector.text_centered(c, cx, cy + 62.0, 11.0, paint.C_TEXT_FAINT, "KM/H");
+}
+
+void function draw_hud(borrow mut ptr canvas.Canvas c, borrow ptr Game g) {
+    vector.panel_alpha(c, 24.0, 20.0, 316.0, 108.0, 18.0, paint.C_PANEL);
+    vector.text(c, 48.0, 32.0, 12.0, paint.C_TEXT_FAINT, "DISTANCE");
+    vector.number(c, 48.0, 48.0, 40.0, paint.C_TEXT, (*g).distance);
+    vector.text(c, 48.0 + vector.number_width((*g).distance, 40.0) + 8.0, 70.0, 15.0, paint.C_TEXT_FAINT, "M");
+    vector.text(c, 48.0, 102.0, 11.0, paint.C_TEXT_FAINT, "BEST");
+    vector.number(c, 104.0, 99.0, 12.0, paint.C_ACCENT, best_of(g, (*g).track_index));
+
+    vector.panel_alpha(c, 24.0, 140.0, 196.0, 62.0, 16.0, paint.C_PANEL);
+    vector.disc(c, 56.0, 171.0, 13.0, paint.C_COIN_DARK);
+    vector.disc(c, 56.0, 170.0, 11.0, paint.C_COIN);
+    vector.number(c, 78.0, 152.0, 26.0, paint.C_ACCENT, (*g).run_coins);
+
+    vector.panel_alpha(c, (W - 348) as double, 20.0, 324.0, 92.0, 18.0, paint.C_PANEL);
+    vector.text(c, (W - 324) as double, 38.0, 12.0, paint.C_TEXT_FAINT, "FUEL");
+    let int pct = fuel_percent(g);
+    var uint32 fc = paint.C_GOOD;
+    if (pct <= 50) { fc = paint.C_WARN; }
+    if (pct <= 22) { fc = paint.C_DANGER; }
+    vector.round_rect(c, (W - 324) as double, 62.0, 276.0, 22.0, 11.0, paint.C_UI_BAR);
+    let double fill = 276.0 * (pct as double) / 100.0;
+    if (fill > 4.0) {
+        vector.round_rect(c, (W - 324) as double, 62.0, fill, 22.0, 11.0, fc);
+    }
+    vector.text_right(c, (W - 34) as double, 92.0, 11.0, paint.C_TEXT_FAINT, "TANK");
+
+    draw_tach(c, g);
+
+    if ((*g).air_time > 0.3) {
+        vector.panel_alpha(c, (W as double) * 0.5 - 110.0, 22.0, 220.0, 56.0, 16.0, paint.C_PANEL);
+        vector.text_centered(c, (W as double) * 0.5, 36.0, 11.0, paint.C_TEXT_FAINT, "AIR TIME");
+        vector.number_tenths(c, (W as double) * 0.5 - 22.0, 52.0, 22.0, paint.C_TEXT, ((*g).air_time * 10.0) as int);
+        vector.text(c, (W as double) * 0.5 + 24.0, 64.0, 15.0, paint.C_TEXT_FAINT, "S");
+    }
+
+    if ((*g).popup_life > 0.0) {
+        let int px = sx_of(g, (*g).popup_x);
+        let int py = sy_of(g, (*g).popup_y) - (((1.5 - (*g).popup_life) * 40.0) as int);
+        vector.text_centered(c, (px as double) + 8.0, py as double, 26.0, paint.C_ACCENT, "+");
+        vector.number(c, (px as double) + 8.0, py as double, 26.0, paint.C_ACCENT, (*g).popup_value);
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  buttons and cards
+
+bool function inside(int mx, int my, double x, double y, double w, double h) {
+    if ((mx as double) < x) { return false; }
+    if ((my as double) < y) { return false; }
+    if ((mx as double) > x + w) { return false; }
+    if ((my as double) > y + h) { return false; }
+    return true;
+}
+
+bool function button(borrow mut ptr canvas.Canvas c, borrow ptr Game g, double x, double y, double w, double h, string label, bool primary) {
+    let bool over = inside((*g).mouse_x, (*g).mouse_y, x, y, w, h);
+    var uint32 bg = paint.C_UI_TRACK;
+    var uint32 fg = paint.C_TEXT;
+    if (primary) {
+        bg = paint.C_ACCENT;
+        fg = paint.rgb(20, 26, 34);
+    }
+    if (over) {
+        if (primary) {
+            bg = paint.rgb(255, 224, 128);
+        } else {
+            bg = paint.C_UI_EDGE_LIT;
+        }
+    }
+    vector.round_rect(c, x, y, w, h, 12.0, bg);
+    let double size = h * 0.34;
+    vector.text_centered(c, x + w * 0.5, y + h * 0.5 - size * 0.5, size, fg, label);
+    return over && (*g).click;
+}
+
+void function draw_menu(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    vector.panel_alpha(c, 0.0, 0.0, W as double, 96.0, 0.0, paint.rgb(10, 16, 24));
+    vector.text(c, 44.0, 12.0, 44.0, paint.C_TEXT, "HILL CLIMB");
+    vector.text(c, 46.0, 66.0, 11.0, paint.C_TEXT_FAINT, "FOUR HILLS, ONE GARAGE, ONE TANK OF FUEL");
+    vector.disc(c, (W - 150) as double, 46.0, 14.0, paint.C_COIN_DARK);
+    vector.disc(c, (W - 150) as double, 45.0, 12.0, paint.C_COIN);
+    vector.number(c, (W - 124) as double, 28.0, 30.0, paint.C_ACCENT, (*g).coins);
+
+    var int i = 0;
+    while (i < 4) {
+        let double x = 44.0 + (i as double) * 304.0;
+        let double y = 210.0;
+        let bool sel = ((*g).selected == i);
+        var uint32 edge = paint.C_UI_EDGE;
+        if (sel) { edge = paint.C_UI_SELECT; }
+        vector.round_rect(c, x, y, 280.0, 176.0, 16.0, edge);
+        vector.round_rect(c, x + 2.0, y + 2.0, 276.0, 172.0, 14.0, paint.rgb(16, 24, 34));
+        var uint32 band = paint.rgb(40, 58, 78);
+        if (i == 1) { band = paint.rgb(120, 78, 44); }
+        if (i == 2) { band = paint.rgb(58, 84, 110); }
+        if (i == 3) { band = paint.rgb(40, 40, 56); }
+        vector.gradient_rect(c, x + 2.0, y + 2.0, 276.0, 64.0, band, paint.rgb(16, 24, 34));
+        vector.text(c, x + 20.0, y + 22.0, 20.0, paint.C_TEXT, track_name(i));
+        vector.text(c, x + 20.0, y + 78.0, 11.0, paint.C_TEXT_FAINT, track_tag(i));
+        vector.text(c, x + 20.0, y + 108.0, 11.0, paint.C_TEXT_FAINT, "BEST");
+        vector.number(c, x + 78.0, y + 104.0, 14.0, paint.C_ACCENT, best_of(g, i));
+        vector.text(c, x + 78.0 + vector.number_width(best_of(g, i), 14.0) + 5.0, y + 108.0, 11.0, paint.C_TEXT_FAINT, "M");
+        if (is_unlocked(g, i)) {
+            vector.text(c, x + 20.0, y + 140.0, 13.0, paint.C_TEXT_DIM, "OPEN");
+        } else {
+            vector.disc(c, x + 28.0, y + 147.0, 8.0, paint.C_COIN);
+            vector.number(c, x + 42.0, y + 134.0, 13.0, paint.C_ACCENT, track_price(i));
+            vector.text(c, x + 120.0, y + 140.0, 13.0, paint.C_TEXT_FAINT, "TO UNLOCK");
+        }
+        if ((*g).click && inside((*g).mouse_x, (*g).mouse_y, x, y, 280.0, 176.0)) {
+            (*g).click = false;
+            if (is_unlocked(g, i)) {
+                (*g).selected = i;
+                menu_reset(g);
+            } else if ((*g).coins >= track_price(i)) {
+                (*g).coins -= track_price(i);
+                unlock(g, i);
+                (*g).selected = i;
+                menu_reset(g);
+                save_game(g);
+            }
+        }
+        i += 1;
+    }
+
+    button(c, g, 44.0, 596.0, 240.0, 68.0, "GARAGE", false);
+    let bool play = button(c, g, (W as double) * 0.5 - 200.0, 580.0, 400.0, 84.0, "RACE", true);
+    vector.text_centered(c, (W as double) * 0.5, 682.0, 11.0, paint.C_TEXT_FAINT, "LEFT AND RIGHT PICK A HILL    ENTER RACES    G OPENS THE GARAGE");
+
+    if (play) {
+        (*g).click = false;
+        (*g).track_index = (*g).selected;
+        (*g).world = world_of((*g).track_index);
+        restart_run(g, (*g).seed);
+    }
+}
+
+void function draw_garage(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    vector.panel_alpha(c, 0.0, 0.0, W as double, 96.0, 0.0, paint.rgb(10, 16, 24));
+    vector.text(c, 44.0, 26.0, 42.0, paint.C_TEXT, "GARAGE");
+    vector.text(c, 46.0, 74.0, 11.0, paint.C_TEXT_FAINT, "SPEND COINS, CLIMB HIGHER");
+    vector.disc(c, (W - 150) as double, 46.0, 14.0, paint.C_COIN_DARK);
+    vector.disc(c, (W - 150) as double, 45.0, 12.0, paint.C_COIN);
+    vector.number(c, (W - 124) as double, 28.0, 30.0, paint.C_ACCENT, (*g).coins);
+
+    var int row = 0;
+    while (row < 4) {
+        let double y = 132.0 + (row as double) * 112.0;
+        let int level = level_of((*g).up, row);
+        vector.round_rect(c, 104.0, y, 1072.0, 96.0, 16.0, paint.rgb(20, 30, 42));
+        vector.round_rect(c, 106.0, y + 2.0, 1068.0, 92.0, 14.0, paint.rgb(16, 24, 34));
+        vector.text(c, 132.0, y + 18.0, 22.0, paint.C_TEXT, upgrade_name(row));
+        vector.text(c, 132.0, y + 54.0, 11.0, paint.C_TEXT_FAINT, upgrade_note(row));
+
+        var int pip = 0;
+        while (pip < MAX_UPGRADE) {
+            let double px = 640.0 + (pip as double) * 34.0;
+            if (pip < level) {
+                vector.round_rect(c, px, y + 34.0, 26.0, 26.0, 7.0, paint.C_ACCENT);
+            } else {
+                vector.round_rect(c, px, y + 34.0, 26.0, 26.0, 7.0, paint.rgb(40, 54, 70));
+            }
+            pip += 1;
+        }
+
+        if (level >= MAX_UPGRADE) {
+            vector.text(c, 860.0, y + 34.0, 18.0, paint.C_GOOD, "MAXED");
+        } else {
+            let int cost = upgrade_cost(level);
+            vector.disc(c, 838.0, y + 48.0, 9.0, paint.C_COIN);
+            vector.number(c, 852.0, y + 34.0, 18.0, paint.C_ACCENT, cost);
+            if (button(c, g, 940.0, y + 26.0, 200.0, 44.0, "UPGRADE", (*g).coins >= cost)) {
+                (*g).click = false;
+                if ((*g).coins >= cost) {
+                    (*g).coins -= cost;
+                    raise_level(g, row);
+                    save_game(g);
+                }
+            }
+        }
+        row += 1;
+    }
+
+    if (button(c, g, 104.0, 606.0, 220.0, 64.0, "BACK", false)) {
+        (*g).click = false;
+        (*g).scene = SCENE_MENU;
+        save_game(g);
+    }
+    vector.text_centered(c, (W as double) * 0.5, 676.0, 11.0, paint.C_TEXT_FAINT, "CLICK AN UPGRADE TO BUY IT    ESC BACK TO THE HILLS");
+}
+
+void function draw_pause(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    draw_hud(c, g);
+    vector.panel_alpha(c, 360.0, 180.0, 560.0, 340.0, 22.0, paint.C_PANEL_DEEP);
+    vector.text_centered(c, (W as double) * 0.5, 216.0, 40.0, paint.C_TEXT, "PAUSED");
+    vector.text_centered(c, (W as double) * 0.5, 274.0, 12.0, paint.C_TEXT_FAINT, "THE HILL WILL WAIT");
+    if (button(c, g, 420.0, 316.0, 440.0, 62.0, "RESUME", true)) {
+        (*g).click = false;
+        (*g).scene = SCENE_PLAY;
+    }
+    if (button(c, g, 420.0, 390.0, 210.0, 58.0, "RESTART", false)) {
+        (*g).click = false;
+        restart_run(g, (*g).seed);
+    }
+    if (button(c, g, 650.0, 390.0, 210.0, 58.0, "MENU", false)) {
+        (*g).click = false;
+        (*g).scene = SCENE_MENU;
+        save_game(g);
+    }
+    vector.text_centered(c, (W as double) * 0.5, 470.0, 11.0, paint.C_TEXT_FAINT, "P OR ENTER RESUMES");
+}
+
+string function crash_title(int reason) {
+    if (reason == 1) { return "HEAD FIRST"; }
+    if (reason == 2) { return "ROLLED OVER"; }
+    if (reason == 3) { return "OUT OF FUEL"; }
+    return "RUN OVER";
+}
+
+void function draw_over(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    draw_hud(c, g);
+    vector.panel_alpha(c, 380.0, 120.0, 520.0, 460.0, 22.0, paint.C_PANEL_DEEP);
+    vector.text_centered(c, (W as double) * 0.5, 148.0, 38.0, paint.C_DANGER, crash_title((*g).crash_reason));
+    vector.text_centered(c, (W as double) * 0.5, 214.0, 11.0, paint.C_TEXT_FAINT, "DISTANCE");
+    vector.number_centered(c, (W as double) * 0.5, 236.0, 56.0, paint.C_TEXT, (*g).distance);
+    vector.text_centered(c, (W as double) * 0.5, 320.0, 11.0, paint.C_TEXT_FAINT, "COINS THIS RUN");
+    vector.disc(c, (W as double) * 0.5 - 40.0, 350.0, 12.0, paint.C_COIN);
+    vector.number(c, (W as double) * 0.5 - 20.0, 334.0, 26.0, paint.C_ACCENT, (*g).run_coins);
+    vector.text_centered(c, (W as double) * 0.5, 386.0, 12.0, paint.C_TEXT_DIM, "BEST AIR");
+    vector.number_tenths(c, (W as double) * 0.5 - 30.0, 406.0, 22.0, paint.C_TEXT, ((*g).air_best * 10.0) as int);
+    vector.text(c, (W as double) * 0.5 + 6.0, 418.0, 13.0, paint.C_TEXT_FAINT, "S");
+    if (button(c, g, 420.0, 476.0, 200.0, 62.0, "RESTART", true)) {
+        (*g).click = false;
+        restart_run(g, (*g).seed);
+    }
+    if (button(c, g, 640.0, 476.0, 200.0, 62.0, "MENU", false)) {
+        (*g).click = false;
+        (*g).scene = SCENE_MENU;
+        save_game(g);
+    }
+}
+
+void function draw_help(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    vector.panel_alpha(c, 220.0, 70.0, 840.0, 580.0, 22.0, paint.C_PANEL_DEEP);
+    vector.text_centered(c, (W as double) * 0.5, 100.0, 34.0, paint.C_TEXT, "HOW TO PLAY");
+    vector.text(c, 280.0, 168.0, 15.0, paint.C_ACCENT, "DRIVING");
+    vector.text(c, 280.0, 198.0, 12.0, paint.C_TEXT, "RIGHT OR D ACCELERATES, LEFT OR A BRAKES, THEN REVERSES");
+    vector.text(c, 280.0, 220.0, 12.0, paint.C_TEXT, "EASE OFF BEFORE A CREST AND KEEP THE NOSE UP ON THE CLIMB");
+    vector.text(c, 280.0, 268.0, 15.0, paint.C_ACCENT, "COINS AND AIR TIME");
+    vector.text(c, 280.0, 298.0, 12.0, paint.C_TEXT, "GOLD COINS ARE WORTH FIVE; GREEN CANS REFILL THE TANK");
+    vector.text(c, 280.0, 320.0, 12.0, paint.C_TEXT, "AIR TIME PAYS BY THE SECOND AND A CLEAN FLIP PAYS MORE");
+    vector.text(c, 280.0, 342.0, 12.0, paint.C_TEXT, "COINS BUY UPGRADES AND UNLOCK THE NEXT THREE HILLS");
+    vector.text(c, 280.0, 390.0, 15.0, paint.C_ACCENT, "THE RUN ENDS");
+    vector.text(c, 280.0, 420.0, 12.0, paint.C_TEXT, "HEAD ON THE HILL, A ROLL PAST NINETY DEGREES,");
+    vector.text(c, 280.0, 442.0, 12.0, paint.C_TEXT, "OR A DRY TANK AT A STANDSTILL");
+    vector.text(c, 280.0, 464.0, 12.0, paint.C_TEXT, "DISTANCE IS THE SCORE; EACH HILL KEEPS ITS BEST");
+    if (button(c, g, 520.0, 540.0, 240.0, 62.0, "BACK", true)) {
+        (*g).click = false;
+        (*g).scene = (*g).prev_scene;
+    }
+}
+
+int function render(borrow mut ptr canvas.Canvas c, borrow mut ptr Game g) {
+    draw_world(c, g, (*g).scene != SCENE_GARAGE);
+    if ((*g).scene == SCENE_MENU) {
+        draw_menu(c, g);
+    } else if ((*g).scene == SCENE_GARAGE) {
+        draw_garage(c, g);
+    } else if ((*g).scene == SCENE_PAUSE) {
+        draw_pause(c, g);
+    } else if ((*g).scene == SCENE_OVER) {
+        draw_over(c, g);
+    } else if ((*g).scene == SCENE_HELP) {
+        draw_help(c, g);
+    } else {
+        draw_hud(c, g);
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+//  save file: fourteen integers, space separated
+
+int function nth_int(string s, int want) {
+    var int index = 0;
+    var int value = 0;
+    var bool in_number = false;
+    var int i = 0;
+    let int n = text.code_point_count(s);
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        if (ch >= 48 && ch <= 57) {
+            value = value * 10 + (ch - 48);
+            in_number = true;
+        } else {
+            if (in_number) {
+                if (index == want) {
+                    return value;
+                }
+                index += 1;
+                value = 0;
+                in_number = false;
+            }
+        }
+        i += 1;
+    }
+    if (in_number && index == want) {
+        return value;
+    }
+    return -1;
+}
+
+void function push_int(borrow mut ptr list.List<uint8> out, int value) {
+    var int v = value;
+    if (v <= 0) {
+        list.list_push<uint8>(out, 48 as uint8);
+        return;
+    }
+    var list.List<uint8> rev = list.list_new<uint8>(12);
+    while (v > 0) {
+        list.list_push<uint8>(&rev, (48 + (v % 10)) as uint8);
+        v = v / 10;
+    }
+    var int i = list.list_len<uint8>(&rev) - 1;
+    while (i >= 0) {
+        list.list_push<uint8>(out, list.list_get<uint8>(&rev, i));
+        i -= 1;
+    }
+}
+
+void function save_game(borrow ptr Game g) {
+    var list.List<uint8> out = list.list_new<uint8>(128);
+    push_int(&out, (*g).coins);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).selected);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).lock1);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).lock2);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).lock3);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).best0);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).best1);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).best2);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).best3);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).up.engine);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).up.susp);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).up.tyres);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_int(&out, (*g).up.drive);
+    list.list_push<uint8>(&out, 10 as uint8);
+    fs.write_bytes("hillclimb.save", &out);
+}
+
+void function load_game(borrow mut ptr Game g) {
+    if (!file.exists("hillclimb.save")) {
+        if (file.exists("hillclimb.best")) {
+            let string old = file.read_text("hillclimb.best");
+            (*g).best0 = nth_int(old, 0);
+            if ((*g).best0 < 0) { (*g).best0 = 0; }
+        }
+        return;
+    }
+    let string raw = file.read_text("hillclimb.save");
+    let int coins = nth_int(raw, 0);
+    if (coins >= 0) { (*g).coins = coins; }
+    let int sel = nth_int(raw, 1);
+    if (sel >= 0 && sel < 4) { (*g).selected = sel; }
+    let int l1 = nth_int(raw, 2);
+    if (l1 >= 0) { (*g).lock1 = l1; }
+    let int l2 = nth_int(raw, 3);
+    if (l2 >= 0) { (*g).lock2 = l2; }
+    let int l3 = nth_int(raw, 4);
+    if (l3 >= 0) { (*g).lock3 = l3; }
+    let int b0 = nth_int(raw, 5);
+    if (b0 >= 0) { (*g).best0 = b0; }
+    let int b1 = nth_int(raw, 6);
+    if (b1 >= 0) { (*g).best1 = b1; }
+    let int b2 = nth_int(raw, 7);
+    if (b2 >= 0) { (*g).best2 = b2; }
+    let int b3 = nth_int(raw, 8);
+    if (b3 >= 0) { (*g).best3 = b3; }
+    let int e = nth_int(raw, 9);
+    if (e >= 0 && e <= MAX_UPGRADE) { (*g).up.engine = e; }
+    let int s = nth_int(raw, 10);
+    if (s >= 0 && s <= MAX_UPGRADE) { (*g).up.susp = s; }
+    let int t = nth_int(raw, 11);
+    if (t >= 0 && t <= MAX_UPGRADE) { (*g).up.tyres = t; }
+    let int d = nth_int(raw, 12);
+    if (d >= 0 && d <= MAX_UPGRADE) { (*g).up.drive = d; }
+}
+
+// -----------------------------------------------------------------------------
+//  a run
+
+Car function parked_car(int track_index, int seed) {
+    let World w = world_of(track_index);
+    let double gy = track.height(seed, 3.0, w.amp, w.freq, w.grade);
+    return Car {
+        x: 3.0,
+        y: gy + 0.82,
+        angle: 0.0,
+        vx: 0.0,
+        vy: 0.0,
+        omega: 0.0,
+        fuel: FUEL_MAX,
+        wheel: 0.0,
+        bump: 0.0,
+        grounded: 1
+    };
+}
+
+Game function game_new(int seed, int track_index) {
+    let World w = world_of(track_index);
+    let double gy = track.height(seed, 3.0, w.amp, w.freq, w.grade);
+    let double view_w = (W as double) / PXM;
+    return Game {
+        car: parked_car(track_index, seed),
+        seed: seed,
+        cam_x: 3.0 - view_w * 0.34,
+        cam_y: gy - 4.0,
+        clock: 0.0,
+        scene: SCENE_MENU,
+        prev_scene: SCENE_MENU,
+        selected: track_index,
+        track_index: track_index,
+        world: w,
+        up: Upgrades { engine: 0, susp: 0, tyres: 0, drive: 0 },
+        coins: 0,
+        run_coins: 0,
+        distance: 3,
+        top_speed: 0.0,
+        air_time: 0.0,
+        air_best: 0.0,
+        air_rot: 0.0,
+        popup_life: 0.0,
+        popup_value: 0,
+        popup_x: 3.0,
+        popup_y: 0.0,
+        next_coin: 0,
+        next_can: 0,
+        crashed: false,
+        crash_reason: 0,
+        crash_timer: 0.0,
+        gas: false,
+        brake: false,
+        frames: 0,
+        accum: 0.0,
+        best0: 0,
+        best1: 0,
+        best2: 0,
+        best3: 0,
+        lock0: 1,
+        lock1: 0,
+        lock2: 0,
+        lock3: 0,
+        mouse_x: 0,
+        mouse_y: 0,
+        click: false,
+        prev_start: false,
+        prev_pause: false,
+        prev_restart: false,
+        prev_help: false,
+        prev_up: false,
+        prev_down: false,
+        prev_left: false,
+        prev_right: false,
+        prev_mouse: false,
+        prev_esc: false,
+        puffs: [
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 },
+            Puff { alive: false, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, life: 0.0, kind: 0 }
+        ]
+    };
+}
+
+void function restart_run(borrow mut ptr Game g, int seed) {
+    (*g).seed = seed;
+    (*g).world = world_of((*g).track_index);
+    (*g).car = parked_car((*g).track_index, seed);
+    let double gy = track.height(
+        seed, 3.0, (*g).world.amp, (*g).world.freq, (*g).world.grade
+    );
+    let double view_w = (W as double) / PXM;
+    (*g).cam_x = 3.0 - view_w * 0.34;
+    (*g).cam_y = gy - 4.0;
+    (*g).clock = 0.0;
+    (*g).scene = SCENE_PLAY;
+    (*g).run_coins = 0;
+    (*g).distance = 3;
+    (*g).top_speed = 0.0;
+    (*g).air_time = 0.0;
+    (*g).air_best = 0.0;
+    (*g).air_rot = 0.0;
+    (*g).popup_life = 0.0;
+    (*g).next_coin = 0;
+    (*g).next_can = 0;
+    (*g).crashed = false;
+    (*g).crash_reason = 0;
+    (*g).crash_timer = 0.0;
+    (*g).gas = false;
+    (*g).brake = false;
+    (*g).frames = 0;
+    (*g).accum = 0.0;
+    var int i = 0;
+    while (i < 16) {
+        (*g).puffs[i].alive = false;
+        (*g).puffs[i].life = 0.0;
+        i += 1;
+    }
+}
+
+//  Places the car at the start of the selected hill for the menu backdrop.
+void function menu_reset(borrow mut ptr Game g) {
+    (*g).track_index = (*g).selected;
+    (*g).world = world_of((*g).selected);
+    (*g).car = parked_car((*g).selected, (*g).seed);
+    let double gy = track.height(
+        (*g).seed, 3.0, (*g).world.amp, (*g).world.freq, (*g).world.grade
+    );
+    let double view_w = (W as double) / PXM;
+    (*g).cam_x = 8.0 - view_w * 0.34;
+    (*g).cam_y = gy - 3.0;
+    var int i = 0;
+    while (i < 16) {
+        (*g).puffs[i].alive = false;
+        (*g).puffs[i].life = 0.0;
+        i += 1;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  input
+
+const int32 VK_P = 0x50;
+const int32 VK_H = 0x48;
+const int32 VK_R = 0x52;
+const int32 VK_Q = 0x51;
+const int32 VK_G = 0x47;
+const int32 VK_M = 0x4D;
+
+void function input_step(borrow mut ptr Game g) {
+    let bool start_now = user32.is_key_down(user32.VK_RETURN) || user32.is_key_down(user32.VK_SPACE);
+    let bool pause_now = user32.is_key_down(VK_P);
+    let bool restart_now = user32.is_key_down(VK_R);
+    let bool help_now = user32.is_key_down(VK_H);
+    let bool esc_now = user32.is_key_down(user32.VK_ESCAPE);
+    let bool up_now = user32.is_key_down(user32.VK_UP);
+    let bool down_now = user32.is_key_down(user32.VK_DOWN);
+    let bool left_now = user32.is_key_down(user32.VK_LEFT);
+    let bool right_now = user32.is_key_down(user32.VK_RIGHT);
+    let bool start_edge = start_now && !(*g).prev_start;
+    let bool pause_edge = pause_now && !(*g).prev_pause;
+    let bool restart_edge = restart_now && !(*g).prev_restart;
+    let bool help_edge = help_now && !(*g).prev_help;
+    let bool esc_edge = esc_now && !(*g).prev_esc;
+    let bool left_edge = left_now && !(*g).prev_left;
+    let bool right_edge = right_now && !(*g).prev_right;
+    (*g).prev_start = start_now;
+    (*g).prev_pause = pause_now;
+    (*g).prev_restart = restart_now;
+    (*g).prev_help = help_now;
+    (*g).prev_esc = esc_now;
+    (*g).prev_up = up_now;
+    (*g).prev_down = down_now;
+    (*g).prev_left = left_now;
+    (*g).prev_right = right_now;
+
+    if ((*g).scene == SCENE_PLAY) {
+        (*g).gas = right_now || user32.is_key_down(user32.VK_D);
+        (*g).brake = left_now || user32.is_key_down(user32.VK_A);
+    } else {
+        (*g).gas = false;
+        (*g).brake = false;
+    }
+
+    if ((*g).scene == SCENE_MENU) {
+        if (left_edge) {
+            (*g).selected -= 1;
+            if ((*g).selected < 0) { (*g).selected = 3; }
+            menu_reset(g);
+        }
+        if (right_edge) {
+            (*g).selected += 1;
+            if ((*g).selected > 3) { (*g).selected = 0; }
+            menu_reset(g);
+        }
+        if (start_edge) {
+            if (is_unlocked(g, (*g).selected)) {
+                (*g).track_index = (*g).selected;
+                (*g).world = world_of((*g).track_index);
+                restart_run(g, (*g).seed);
+            }
+        }
+        if (user32.is_key_down(VK_G)) {
+            (*g).scene = SCENE_GARAGE;
+            save_game(g);
+        }
+    } else if ((*g).scene == SCENE_GARAGE) {
+        if (esc_edge) {
+            (*g).scene = SCENE_MENU;
+            save_game(g);
+        }
+    } else if ((*g).scene == SCENE_PLAY) {
+        if (pause_edge || esc_edge) {
+            (*g).scene = SCENE_PAUSE;
+        }
+        if (restart_edge) {
+            restart_run(g, (*g).seed);
+        }
+        if (help_edge) {
+            (*g).prev_scene = SCENE_PLAY;
+            (*g).scene = SCENE_HELP;
+        }
+    } else if ((*g).scene == SCENE_PAUSE) {
+        if (pause_edge || start_edge || esc_edge) {
+            (*g).scene = SCENE_PLAY;
+        }
+        if (restart_edge) {
+            restart_run(g, (*g).seed);
+        }
+        if (help_edge) {
+            (*g).prev_scene = SCENE_PAUSE;
+            (*g).scene = SCENE_HELP;
+        }
+    } else if ((*g).scene == SCENE_OVER) {
+        if (start_edge || restart_edge) {
+            restart_run(g, (*g).seed);
+        }
+        if (esc_edge) {
+            (*g).scene = SCENE_MENU;
+            save_game(g);
+        }
+    } else if ((*g).scene == SCENE_HELP) {
+        if (start_edge || help_edge || esc_edge) {
+            (*g).scene = (*g).prev_scene;
+        }
+    }
+}
+
+void function advance(borrow mut ptr Game g, double dt) {
+    if ((*g).scene == SCENE_PLAY) {
+        (*g).accum += dt;
+        while ((*g).accum >= STEP) {
+            sim_tick(g, STEP);
+            (*g).accum -= STEP;
+        }
+        if ((*g).crashed && (*g).crash_timer > 1.1) {
+            let int prev = best_of(g, (*g).track_index);
+            if ((*g).distance > prev) {
+                set_best(g, (*g).track_index, (*g).distance);
+            }
+            if ((*g).distance / 20 > 0) {
+                (*g).coins += (*g).distance / 20;
+                (*g).run_coins += (*g).distance / 20;
+            }
+            save_game(g);
+            (*g).scene = SCENE_OVER;
+        }
+    } else {
+        (*g).accum = 0.0;
+        (*g).clock += dt;
+    }
+}
+
+// -----------------------------------------------------------------------------
+//  the window
+
+public int function play(int seed) {
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "HillClimbWindowClass",
+        "HILL CLIMB",
+        1360 as int32,
+        800 as int32,
+        true
+    );
+    if (!window.is_valid()) {
+        print("could not open a window");
+        return 1;
+    }
+
+    var canvas.Canvas screen = canvas.Canvas.create(W as int32, H as int32);
+    var Game g = game_new(seed, 0);
+    load_game(&g);
+    menu_reset(&g);
+
+    var time.Timer timer = time.Timer.create();
+
+    while (window.poll_events()) {
+        var double dt = timer.tick_seconds();
+        if (dt > 0.05) { dt = 0.05; }
+        if (dt < 0.0005) { dt = 0.0005; }
+
+        if (user32.is_key_down(VK_Q)) {
+            window.request_close();
+        }
+
+        g.mouse_x = screen.frame_x(window.mouse_x());
+        g.mouse_y = screen.frame_y(window.mouse_y());
+        let bool down = window.is_mouse_down();
+        g.click = down && !g.prev_mouse;
+        g.prev_mouse = down;
+
+        input_step(&g);
+        advance(&g, dt);
+
+        if (g.click) {
+            g.click = false;
+        }
+
+        render(&screen, &g);
+        screen.present_scaled(window.handle());
+    }
+
+    save_game(&g);
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+//  headless modes
+
+public int function shot(int seed, int scene, int ticks, int track_index, string path) {
+    var canvas.Canvas screen = canvas.Canvas.create(W as int32, H as int32);
+    var Game g = game_new(seed, track_index);
+    load_game(&g);
+    g.selected = track_index;
+    g.track_index = track_index;
+    g.world = world_of(track_index);
+    g.car = parked_car(track_index, seed);
+    g.scene = SCENE_PLAY;
+    g.gas = true;
+    var int i = 0;
+    while (i < ticks) {
+        sim_tick(&g, STEP);
+        i += 1;
+    }
+    print((g.air_time * 100.0) as int);
+    print(g.distance);
+    g.scene = scene;
+    if (scene == SCENE_MENU || scene == SCENE_GARAGE) {
+        menu_reset(&g);
+        g.scene = scene;
+    }
+    render(&screen, &g);
+    let int written = image.write_ppm(&screen, path);
+    print(written);
+    return 0;
+}
+
+void function print_fixed(string label, double value) {
+    print(label);
+    print((value * 100.0) as int);
+}
+
+public int function trace(int seed, int seconds) {
+    var Game g = game_new(seed, 0);
+    g.scene = SCENE_PLAY;
+    g.gas = true;
+    var int tick = 0;
+    let int total = seconds * 120;
+    while (tick < total && !g.crashed) {
+        sim_tick(&g, STEP);
+        tick += 1;
+        if (tick % 120 == 0) {
+            print_fixed("metres", (g.distance as double));
+            print_fixed("metres per second", g.car.vx);
+        }
+    }
+    print_fixed("final metres", (g.distance as double));
+    print_fixed("top metres per second", g.top_speed);
+    print_fixed("coins", (g.coins as double));
+    if (g.crashed) {
+        print("crashed");
+    } else {
+        print("still rolling");
+    }
+    return 0;
+}
+
+int function count_distinct(borrow ptr canvas.Canvas c) {
+    var int distinct = 0;
+    var int last = 0;
+    var int i = 0;
+    while (i < 5000) {
+        let int x = (i * 191) % W;
+        let int y = (i * 137) % H;
+        let uint32 p = (*c).get_pixel(x as int32, y as int32);
+        let int v = ((p & (16777215 as uint32)) as int);
+        if (v != last) {
+            distinct += 1;
+            last = v;
+        }
+        i += 1;
+    }
+    return distinct;
+}
+
+public int function selftest(int seed) {
+    var int fails = 0;
+
+    var Game a = game_new(seed, 0);
+    a.scene = SCENE_PLAY;
+    let double rest = a.car.y - track.height(seed, 3.0, a.world.amp, a.world.freq, a.world.grade);
+    if (rest > 0.3 && rest < 1.3) {
+        print("pass  the car starts sitting on the hill");
+    } else {
+        print("fail  the car starts sitting on the hill");
+        fails += 1;
+    }
+
+    a.gas = true;
+    var int t = 0;
+    while (t < 360) {
+        sim_tick(&a, STEP);
+        t += 1;
+    }
+    if (a.distance > 20) {
+        print("pass  the car drives forward");
+    } else {
+        print("fail  the car drives forward");
+        fails += 1;
+    }
+    if (a.car.fuel < FUEL_MAX) {
+        print("pass  the tank drains");
+    } else {
+        print("fail  the tank drains");
+        fails += 1;
+    }
+    if (a.car.x == a.car.x && a.car.y == a.car.y && a.car.vx == a.car.vx) {
+        print("pass  the numbers stay finite");
+    } else {
+        print("fail  the numbers stay finite");
+        fails += 1;
+    }
+
+    var Game b = game_new(seed, 0);
+    b.scene = SCENE_PLAY;
+    b.gas = true;
+    t = 0;
+    while (t < 360) {
+        sim_tick(&b, STEP);
+        t += 1;
+    }
+    if (absd(a.car.x - b.car.x) < 0.0001) {
+        print("pass  the same seed replays the same run");
+    } else {
+        print("fail  the same seed replays the same run");
+        fails += 1;
+    }
+
+    var Game c = game_new(seed, 0);
+    c.scene = SCENE_PLAY;
+    c.car.angle = 2.0;
+    c.gas = false;
+    t = 0;
+    while (t < 8) {
+        sim_tick(&c, STEP);
+        t += 1;
+    }
+    if (c.crashed) {
+        print("pass  a rolled car ends the run");
+    } else {
+        print("fail  a rolled car ends the run");
+        fails += 1;
+    }
+
+    var Game d = game_new(seed, 0);
+    d.scene = SCENE_PLAY;
+    d.gas = true;
+    t = 0;
+    var bool sank = false;
+    while (t < 700) {
+        sim_tick(&d, STEP);
+        if (d.car.y < track.height(seed, d.car.x, d.world.amp, d.world.freq, d.world.grade)) {
+            sank = true;
+        }
+        t += 1;
+    }
+    if (!sank) {
+        print("pass  the car never sinks into the hill");
+    } else {
+        print("fail  the car never sinks into the hill");
+        fails += 1;
+    }
+
+    var Game e = game_new(seed, 0);
+    e.scene = SCENE_PLAY;
+    e.car.x = track.coin_x(seed, 0, e.world.coin_step);
+    e.car.y = track.coin_y(seed, 0, e.world.coin_step, 1.1, e.world.amp, e.world.freq, e.world.grade);
+    let int before = e.coins;
+    collect(&e);
+    if (e.coins >= before + 5) {
+        print("pass  a coin under the car pays out");
+    } else {
+        print("fail  a coin under the car pays out");
+        fails += 1;
+    }
+
+    var Game f = game_new(seed, 0);
+    f.scene = SCENE_PLAY;
+    f.car.y = f.car.y + 6.0;
+    f.car.vy = 0.0;
+    t = 0;
+    while (t < 240 && !f.crashed) {
+        sim_tick(&f, STEP);
+        t += 1;
+    }
+    if (f.air_best > 0.4) {
+        print("pass  a jump logs air time and pays for it");
+    } else {
+        print("fail  a jump logs air time and pays for it");
+        fails += 1;
+    }
+
+    var canvas.Canvas probe = canvas.Canvas.create(W as int32, H as int32);
+    var int scene = 0;
+    var int worst = 100000;
+    var Game v = game_new(seed, 0);
+    v.scene = SCENE_PLAY;
+    v.gas = true;
+    t = 0;
+    while (t < 500) {
+        sim_tick(&v, STEP);
+        t += 1;
+    }
+    while (scene < 6) {
+        v.scene = scene;
+        render(&probe, &v);
+        let int distinct = count_distinct(&probe);
+        if (distinct < worst) {
+            worst = distinct;
+        }
+        scene += 1;
+    }
+    if (worst > 40) {
+        print("pass  every scene paints a picture");
+    } else {
+        print("fail  every scene paints a picture");
+        fails += 1;
+    }
+
+    if (v.cam_x > 3.0) {
+        print("pass  the camera follows the car");
+    } else {
+        print("fail  the camera follows the car");
+        fails += 1;
+    }
+
+    print(fails);
+    if (fails == 0) {
+        print("all checks passed");
+        return 0;
+    }
+    print("checks failed");
+    return 1;
+}

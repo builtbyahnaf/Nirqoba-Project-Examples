@@ -1,0 +1,291 @@
+module font;
+
+import canvas;
+
+// 5x7 arcade stencil. Rows pack into one int, five bits per row.
+
+int function pack7(int r0, int r1, int r2, int r3, int r4, int r5, int r6) {
+    return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
+}
+
+int function glyph_bits(int ch) {
+    if (ch == 48) { return pack7(14, 17, 19, 21, 25, 17, 14); }
+    if (ch == 49) { return pack7(4, 12, 4, 4, 4, 4, 14); }
+    if (ch == 50) { return pack7(14, 17, 1, 6, 8, 16, 31); }
+    if (ch == 51) { return pack7(30, 1, 1, 14, 1, 1, 30); }
+    if (ch == 52) { return pack7(2, 6, 10, 18, 31, 2, 2); }
+    if (ch == 53) { return pack7(31, 16, 30, 1, 1, 17, 14); }
+    if (ch == 54) { return pack7(14, 16, 30, 17, 17, 17, 14); }
+    if (ch == 55) { return pack7(31, 1, 2, 4, 8, 8, 8); }
+    if (ch == 56) { return pack7(14, 17, 17, 14, 17, 17, 14); }
+    if (ch == 57) { return pack7(14, 17, 17, 15, 1, 2, 12); }
+
+    var int c = ch;
+    if (c >= 97 && c <= 122) { c = c - 32; }
+
+    if (c == 65) { return pack7(14, 17, 17, 31, 17, 17, 17); }
+    if (c == 66) { return pack7(30, 17, 17, 30, 17, 17, 30); }
+    if (c == 67) { return pack7(14, 17, 16, 16, 16, 17, 14); }
+    if (c == 68) { return pack7(28, 18, 17, 17, 17, 18, 28); }
+    if (c == 69) { return pack7(31, 16, 16, 30, 16, 16, 31); }
+    if (c == 70) { return pack7(31, 16, 16, 30, 16, 16, 16); }
+    if (c == 71) { return pack7(14, 17, 16, 23, 17, 17, 15); }
+    if (c == 72) { return pack7(17, 17, 17, 31, 17, 17, 17); }
+    if (c == 73) { return pack7(14, 4, 4, 4, 4, 4, 14); }
+    if (c == 74) { return pack7(7, 2, 2, 2, 2, 18, 12); }
+    if (c == 75) { return pack7(17, 18, 20, 24, 20, 18, 17); }
+    if (c == 76) { return pack7(16, 16, 16, 16, 16, 16, 31); }
+    if (c == 77) { return pack7(17, 27, 21, 21, 17, 17, 17); }
+    if (c == 78) { return pack7(17, 25, 21, 19, 17, 17, 17); }
+    if (c == 79) { return pack7(14, 17, 17, 17, 17, 17, 14); }
+    if (c == 80) { return pack7(30, 17, 17, 30, 16, 16, 16); }
+    if (c == 81) { return pack7(14, 17, 17, 17, 21, 18, 13); }
+    if (c == 82) { return pack7(30, 17, 17, 30, 20, 18, 17); }
+    if (c == 83) { return pack7(15, 16, 16, 14, 1, 1, 30); }
+    if (c == 84) { return pack7(31, 4, 4, 4, 4, 4, 4); }
+    if (c == 85) { return pack7(17, 17, 17, 17, 17, 17, 14); }
+    if (c == 86) { return pack7(17, 17, 17, 17, 17, 10, 4); }
+    if (c == 87) { return pack7(17, 17, 17, 21, 21, 27, 17); }
+    if (c == 88) { return pack7(17, 17, 10, 4, 10, 17, 17); }
+    if (c == 89) { return pack7(17, 17, 10, 4, 4, 4, 4); }
+    if (c == 90) { return pack7(31, 1, 2, 4, 8, 16, 31); }
+
+    if (c == 58) { return pack7(0, 12, 12, 0, 12, 12, 0); }
+    if (c == 59) { return pack7(0, 12, 12, 0, 12, 12, 4); }
+    if (c == 46) { return pack7(0, 0, 0, 0, 0, 12, 12); }
+    if (c == 44) { return pack7(0, 0, 0, 0, 12, 12, 4); }
+    if (c == 45) { return pack7(0, 0, 0, 31, 0, 0, 0); }
+    if (c == 43) { return pack7(0, 4, 4, 31, 4, 4, 0); }
+    if (c == 61) { return pack7(0, 0, 31, 0, 31, 0, 0); }
+    if (c == 47) { return pack7(1, 2, 2, 4, 8, 8, 16); }
+    if (c == 92) { return pack7(16, 8, 8, 4, 2, 2, 1); }
+    if (c == 33) { return pack7(4, 4, 4, 4, 4, 0, 4); }
+    if (c == 63) { return pack7(14, 17, 1, 2, 4, 0, 4); }
+    if (c == 37) { return pack7(25, 25, 2, 4, 8, 19, 19); }
+    if (c == 39) { return pack7(4, 4, 8, 0, 0, 0, 0); }
+    if (c == 34) { return pack7(10, 10, 0, 0, 0, 0, 0); }
+    if (c == 40) { return pack7(2, 4, 8, 8, 8, 4, 2); }
+    if (c == 41) { return pack7(8, 4, 2, 2, 2, 4, 8); }
+    if (c == 60) { return pack7(2, 4, 8, 16, 8, 4, 2); }
+    if (c == 62) { return pack7(8, 4, 2, 1, 2, 4, 8); }
+    if (c == 42) { return pack7(0, 21, 14, 31, 14, 21, 0); }
+    if (c == 35) { return pack7(10, 31, 10, 10, 31, 10, 0); }
+    if (c == 38) { return pack7(12, 18, 20, 8, 21, 18, 13); }
+    if (c == 95) { return pack7(0, 0, 0, 0, 0, 0, 31); }
+    if (c == 91) { return pack7(14, 8, 8, 8, 8, 8, 14); }
+    if (c == 93) { return pack7(14, 2, 2, 2, 2, 2, 14); }
+    if (c == 124) { return pack7(4, 4, 4, 4, 4, 4, 4); }
+    if (c == 64) { return pack7(14, 17, 23, 21, 23, 16, 14); }
+    return 0;
+}
+
+public void function draw_char(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    int ch
+) {
+    if (ch == 32) { return; }
+    let int bits = glyph_bits(ch);
+    if (bits == 0) { return; }
+    var int row = 0;
+    while (row < 7) {
+        let int row_bits = (bits >> ((6 - row) * 5)) & 31;
+        var int col = 0;
+        while (col < 5) {
+            if (((row_bits >> (4 - col)) & 1) != 0) {
+                (*buf).fill_rect(
+                    (x + col * scale) as int32,
+                    (y + row * scale) as int32,
+                    scale as int32,
+                    scale as int32,
+                    color
+                );
+            }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+}
+
+public int function text_width(string s, int scale) {
+    let int n = text.code_point_count(s);
+    if (n <= 0) { return 0; }
+    return n * 6 * scale - scale;
+}
+
+public void function draw_text(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    string s
+) {
+    let int n = text.code_point_count(s);
+    let int step = 6 * scale;
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        draw_char(buf, x + i * step, y, scale, color, ch);
+        i = i + 1;
+    }
+}
+
+public void function draw_text_spaced(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    int spacing,
+    uint32 color,
+    string s
+) {
+    let int n = text.code_point_count(s);
+    let int step = 6 * scale + spacing;
+    var int i = 0;
+    while (i < n) {
+        let int ch = text.code_point_at(s, i);
+        draw_char(buf, x + i * step, y, scale, color, ch);
+        i = i + 1;
+    }
+}
+
+public void function draw_text_shadow(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    uint32 shadow_color,
+    string s
+) {
+    draw_text(buf, x + scale, y + scale, scale, shadow_color, s);
+    draw_text(buf, x, y, scale, color, s);
+}
+
+public void function draw_text_centered(
+    borrow mut ptr canvas.Canvas buf,
+    int center_x,
+    int y,
+    int scale,
+    uint32 color,
+    string s
+) {
+    let int w = text_width(s, scale);
+    draw_text(buf, center_x - w / 2, y, scale, color, s);
+}
+
+public void function draw_text_centered_shadow(
+    borrow mut ptr canvas.Canvas buf,
+    int center_x,
+    int y,
+    int scale,
+    uint32 color,
+    uint32 shadow_color,
+    string s
+) {
+    let int w = text_width(s, scale);
+    draw_text_shadow(buf, center_x - w / 2, y, scale, color, shadow_color, s);
+}
+
+public void function draw_text_right(
+    borrow mut ptr canvas.Canvas buf,
+    int right_x,
+    int y,
+    int scale,
+    uint32 color,
+    string s
+) {
+    let int w = text_width(s, scale);
+    draw_text(buf, right_x - w, y, scale, color, s);
+}
+
+public void function draw_int_padded(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    int value,
+    int digits
+) {
+    var int v = value;
+    if (v < 0) { v = 0; }
+    let int step = 6 * scale;
+    var int i = digits - 1;
+    while (i >= 0) {
+        let int d = v % 10;
+        v = v / 10;
+        draw_char(buf, x + i * step, y, scale, color, 48 + d);
+        i = i - 1;
+    }
+}
+
+public void function draw_int(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    int value
+) {
+    var int v = value;
+    if (v <= 0) {
+        draw_char(buf, x, y, scale, color, 48);
+        return;
+    }
+    var int digits = 0;
+    var int tmp = v;
+    while (tmp > 0) {
+        tmp = tmp / 10;
+        digits = digits + 1;
+    }
+    draw_int_padded(buf, x, y, scale, color, v, digits);
+}
+
+// "M:SS" or "N:SS" without building a temporary string.
+public void function draw_clock(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    int seconds
+) {
+    var int total = seconds;
+    if (total < 0) { total = 0; }
+    let int mins = total / 60;
+    let int secs = total % 60;
+    let int step = 6 * scale;
+    var int digits = 1;
+    if (mins >= 10) { digits = 2; }
+    if (mins >= 100) { digits = 3; }
+    draw_int_padded(buf, x, y, scale, color, mins, digits);
+    let int cx = x + digits * step;
+    draw_char(buf, cx, y, scale, color, 58);
+    draw_int_padded(buf, cx + step, y, scale, color, secs, 2);
+}
+
+public void function draw_percent(
+    borrow mut ptr canvas.Canvas buf,
+    int x,
+    int y,
+    int scale,
+    uint32 color,
+    int hits,
+    int shots
+) {
+    var int pct = 0;
+    if (shots > 0) {
+        pct = (hits * 100) / shots;
+    }
+    if (pct > 100) { pct = 100; }
+    var int digits = 1;
+    if (pct >= 10) { digits = 2; }
+    if (pct >= 100) { digits = 3; }
+    draw_int_padded(buf, x, y, scale, color, pct, digits);
+    draw_char(buf, x + digits * 6 * scale, y, scale, color, 37);
+}

@@ -1,0 +1,341 @@
+import env;
+import file;
+import list;
+import string;
+import math;
+import types;
+import user32;
+import time;
+import audio;
+import canvas;
+import win32;
+import palette;
+import font;
+import sfx;
+import gfx;
+import art;
+import db;
+import game;
+import screens;
+
+const int32 VK_BACKSPACE = 0x08;
+const int32 VK_B = 0x42;
+const int32 VK_C = 0x43;
+const int32 VK_X = 0x58;
+const int32 VK_Z = 0x5A;
+const int32 VK_Q = 0x51;
+
+int function run_selftest() {
+    var int failures = 0;
+
+    // Art bakes to the authored sizes.
+    var canvas.Canvas hero = art.bake_player_level();
+    if (hero.width() != (88 as int32) || hero.height() != (48 as int32)) {
+        print("art: player_level size mismatch");
+        failures = failures + 1;
+    }
+    var canvas.Canvas scout = art.bake_scout();
+    if (scout.width() != (74 as int32) || scout.height() != (42 as int32)) {
+        print("art: scout size mismatch");
+        failures = failures + 1;
+    }
+
+    // Canvas scaling.
+    var canvas.Canvas big = hero.scaled(3);
+    if (big.width() != (264 as int32) || big.height() != (144 as int32)) {
+        print("art: scaled size mismatch");
+        failures = failures + 1;
+    }
+
+    // Score database round trip.
+    var db.ScoreBook book = db.ScoreBook.open_at("build/selftest.db");
+    book.wipe();
+    let int rank = book.add_run(4321, 3, 9, 120, 44, 2, 88, 7, 1);
+    if (book.count() != 1) {
+        print("db: expected one run");
+        failures = failures + 1;
+    }
+    if (book.score_at(0) != 4321) {
+        print("db: score did not persist");
+        failures = failures + 1;
+    }
+    if (rank != 1) {
+        print("db: rank should be one on an empty board");
+        failures = failures + 1;
+    }
+    // Reopen from disk and check again.
+    var db.ScoreBook reopened = db.ScoreBook.open_at("build/selftest.db");
+    if (reopened.best_score() != 4321) {
+        print("db: reload from disk failed");
+        failures = failures + 1;
+    }
+    if (reopened.kills_at(0) != 9 || reopened.combo_at(0) != 7) {
+        print("db: field recovery failed");
+        failures = failures + 1;
+    }
+    book.wipe();
+    file.remove("build/selftest.db");
+
+    // BMP writer.
+    var canvas.Canvas tile = canvas.Canvas.create(16 as int32, 16 as int32);
+    tile.clear(palette.UMBER);
+    if (!tile.save_bmp("build/selftest.bmp")) {
+        print("canvas: bmp write failed");
+        failures = failures + 1;
+    }
+    if (!file.exists("build/selftest.bmp")) {
+        print("canvas: bmp file missing");
+        failures = failures + 1;
+    }
+    file.remove("build/selftest.bmp");
+
+    if (failures == 0) {
+        print("SELFTEST OK");
+    } else {
+        print("SELFTEST FAILED");
+    }
+    return failures;
+}
+
+void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gfx.Scenery scenery) {
+    var canvas.Canvas shot = canvas.Canvas.create(960 as int32, 600 as int32);
+
+    app.state = screens.SCREEN_TITLE;
+    app.menu_index = 0;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_title.bmp");
+
+    app.state = screens.SCREEN_HANGAR;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_hangar.bmp");
+
+    app.state = screens.SCREEN_RECORDS;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_records.bmp");
+
+    app.state = screens.SCREEN_FLYING;
+    var screens.Input demo = screens.Input {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+        fire: true,
+        confirm: false,
+        back: false,
+        roll_edge: false,
+        bomb_edge: false,
+        up_edge: false,
+        down_edge: false,
+        left_edge: false,
+        right_edge: false
+    };
+    var int i = 0;
+    while (i < 540) {
+        demo.up = (i % 160) < 40;
+        demo.down = ((i % 160) >= 80) && ((i % 160) < 120);
+        demo.roll_edge = (i == 240);
+        app.update(0.016, demo, scenery);
+        i = i + 1;
+    }
+    // Keep the shot on the gameplay screen even if the demo run ended.
+    app.state = screens.SCREEN_FLYING;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_game.bmp");
+
+    app.state = screens.SCREEN_PAUSED;
+    app.pause_index = 0;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_pause.bmp");
+
+    app.run_score = 128450;
+    app.run_wave = 7;
+    app.run_kills = 43;
+    app.run_shots = 610;
+    app.run_hits = 288;
+    app.run_bombs = 2;
+    app.run_seconds = 316;
+    app.run_combo = 19;
+    app.run_rank = 2;
+    app.run_is_best = true;
+    app.state = screens.SCREEN_DEBRIEF;
+    app.debrief_index = 0;
+    app.render(&shot, 60, scenery);
+    shot.save_bmp("build/shot_debrief.bmp");
+
+    print("wrote shots to build/shot_title.bmp .. shot_debrief.bmp");
+}
+
+int function run_bench(borrow mut ptr screens.Screens app, borrow ptr gfx.Scenery scenery) {
+    var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
+    var screens.Input idle = screens.Input {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+        fire: true,
+        confirm: false,
+        back: false,
+        roll_edge: false,
+        bomb_edge: false,
+        up_edge: false,
+        down_edge: false,
+        left_edge: false,
+        right_edge: false
+    };
+    app.state = screens.SCREEN_FLYING;
+    var int warm = 0;
+    while (warm < 30) {
+        app.update(0.016, idle, scenery);
+        warm = warm + 1;
+    }
+    var time.Timer timer = time.Timer.create();
+    var int frames = 600;
+    var int i = 0;
+    while (i < frames) {
+        app.update(0.016, idle, scenery);
+        app.render(&screen, 60, scenery);
+        i = i + 1;
+    }
+    let double elapsed = timer.elapsed_seconds();
+    let int per_frame_us = (elapsed * 1000000.0 / (frames as double)) as int;
+    var int fps = 0;
+    if (per_frame_us > 0) {
+        fps = (1000000 / per_frame_us);
+    }
+    print("bench frames: 600");
+    print("bench micros per frame:");
+    print(per_frame_us);
+    print("bench approximate fps:");
+    print(fps);
+    return 0;
+}
+
+int function main() {
+    var list.List<string_owned> args = env.args();
+    var bool mode_shot = false;
+    var bool mode_selftest = false;
+    var bool mode_bench = false;
+    var int i = 0;
+    while (i < list.list_len<string_owned>(&args)) {
+        let string a = string.at(&args, i);
+        if (string.starts_with(a, "--shots")) { mode_shot = true; }
+        if (string.starts_with(a, "--selftest")) { mode_selftest = true; }
+        if (string.starts_with(a, "--bench")) { mode_bench = true; }
+        i = i + 1;
+    }
+
+    if (mode_selftest) {
+        return run_selftest();
+    }
+
+    var gfx.Scenery scenery = gfx.Scenery.create();
+    let bool had_db = file.exists(db.DB_PATH);
+    var screens.Screens app = screens.Screens.create(20261207 as uint64);
+
+    if (mode_shot) {
+        render_all_shots(&app, &scenery);
+        if (!had_db) { file.remove(db.DB_PATH); }
+        return 0;
+    }
+
+    if (mode_bench) {
+        let int bench_code = run_bench(&app, &scenery);
+        if (!had_db) { file.remove(db.DB_PATH); }
+        return bench_code;
+    }
+
+    sfx.init_assets();
+
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "SandhawkWindowClass",
+        "SANDHAWK - Desert Air Patrol",
+        976 as int32,
+        639 as int32,
+        true
+    );
+    if (!window.is_valid()) {
+        print("window: create failed");
+        return 1;
+    }
+
+    var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
+    var time.Timer timer = time.Timer.create();
+
+    var bool prev_up = false;
+    var bool prev_down = false;
+    var bool prev_left = false;
+    var bool prev_right = false;
+    var bool prev_confirm = false;
+    var bool prev_back = false;
+    var bool prev_roll = false;
+    var bool prev_bomb = false;
+
+    var int fps = 60;
+    var int frame_accum = 0;
+    var double fps_timer = 0.0;
+
+    while (window.poll_events()) {
+        var double dt = timer.tick_seconds();
+        if (dt > 0.05) { dt = 0.05; }
+        if (dt < 0.0001) { dt = 0.0001; }
+
+        frame_accum = frame_accum + 1;
+        fps_timer = fps_timer + dt;
+        if (fps_timer >= 0.25) {
+            fps = ((frame_accum as double) / fps_timer) as int;
+            frame_accum = 0;
+            fps_timer = 0.0;
+        }
+
+        let bool up_down = user32.is_key_down(user32.VK_UP) || user32.is_key_down(user32.VK_W);
+        let bool down_down = user32.is_key_down(user32.VK_DOWN) || user32.is_key_down(user32.VK_S);
+        let bool left_down = user32.is_key_down(user32.VK_LEFT) || user32.is_key_down(user32.VK_A);
+        let bool right_down = user32.is_key_down(user32.VK_RIGHT) || user32.is_key_down(user32.VK_D);
+        let bool confirm_down = user32.is_key_down(user32.VK_RETURN) || user32.is_key_down(user32.VK_SPACE);
+        let bool back_down = user32.is_key_down(user32.VK_ESCAPE) || user32.is_key_down(VK_BACKSPACE);
+        let bool roll_down = user32.is_key_down(user32.VK_SHIFT);
+        let bool bomb_down = user32.is_key_down(VK_B) || user32.is_key_down(VK_C)
+                          || user32.is_key_down(user32.VK_CONTROL);
+        let bool fire_down = user32.is_key_down(VK_X) || user32.is_key_down(VK_Z)
+                          || user32.is_key_down(user32.VK_SPACE);
+
+        if (app.state == screens.SCREEN_FLYING && user32.is_key_down(VK_Q)) {
+            app.quit_requested = true;
+        }
+
+        var screens.Input keys = screens.Input {
+            up: up_down,
+            down: down_down,
+            left: left_down,
+            right: right_down,
+            fire: fire_down,
+            confirm: confirm_down && !prev_confirm,
+            back: back_down && !prev_back,
+            roll_edge: roll_down && !prev_roll,
+            bomb_edge: bomb_down && !prev_bomb,
+            up_edge: up_down && !prev_up,
+            down_edge: down_down && !prev_down,
+            left_edge: left_down && !prev_left,
+            right_edge: right_down && !prev_right
+        };
+        prev_up = up_down;
+        prev_down = down_down;
+        prev_left = left_down;
+        prev_right = right_down;
+        prev_confirm = confirm_down;
+        prev_back = back_down;
+        prev_roll = roll_down;
+        prev_bomb = bomb_down;
+
+        app.update(dt, keys, &scenery);
+        if (app.quit_requested) {
+            break;
+        }
+
+        app.render(&screen, fps, &scenery);
+        screen.present_scaled(window.handle());
+    }
+
+    audio.stop_sound();
+    return 0;
+}

@@ -1,0 +1,223 @@
+module sfx;
+
+import file;
+import fs;
+import list;
+import math;
+import audio;
+
+const int SAMPLE_RATE = 22050;
+
+void function push_u16_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+}
+
+void function push_u32_le(borrow mut ptr list.List<uint8> buf, int v) {
+    list.list_push<uint8>(buf, (v & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 8) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 16) & 255) as uint8);
+    list.list_push<uint8>(buf, ((v >> 24) & 255) as uint8);
+}
+
+void function push_tag(borrow mut ptr list.List<uint8> buf, int a, int b, int c, int d) {
+    list.list_push<uint8>(buf, a as uint8);
+    list.list_push<uint8>(buf, b as uint8);
+    list.list_push<uint8>(buf, c as uint8);
+    list.list_push<uint8>(buf, d as uint8);
+}
+
+void function write_wav_header(borrow mut ptr list.List<uint8> buf, int num_samples) {
+    let int data_bytes = num_samples * 2;
+    let int riff_size = 36 + data_bytes;
+    push_tag(buf, 82, 73, 70, 70); // RIFF
+    push_u32_le(buf, riff_size);
+    push_tag(buf, 87, 65, 86, 69); // WAVE
+    push_tag(buf, 102, 109, 116, 32); // fmt
+    push_u32_le(buf, 16);
+    push_u16_le(buf, 1);
+    push_u16_le(buf, 1);
+    push_u32_le(buf, SAMPLE_RATE);
+    push_u32_le(buf, SAMPLE_RATE * 2);
+    push_u16_le(buf, 2);
+    push_u16_le(buf, 16);
+    push_tag(buf, 100, 97, 116, 97); // data
+    push_u32_le(buf, data_bytes);
+}
+
+void function push_sample(borrow mut ptr list.List<uint8> buf, double sample) {
+    let double s = math.clamp(sample, -1.0, 1.0);
+    var int pcm = (s * 27000.0) as int;
+    if (pcm < 0) {
+        pcm = pcm + 65536;
+    }
+    push_u16_le(buf, pcm);
+}
+
+// Cheap deterministic noise source; each sound gets its own seed so the WAVs
+// stay byte identical between runs and never need rebuilding.
+double function noise_next(borrow mut ptr uint32 state) {
+    var uint32 s = *state;
+    s = s * (1664525 as uint32) + (1013904223 as uint32);
+    *state = s;
+    let double unit = ((s >> (8 as uint32)) & (65535 as uint32)) as double / 65535.0;
+    return unit * 2.0 - 1.0;
+}
+
+// A short noise burst with a low pass sweep. Used for gunfire and explosions.
+void function synth_burst(
+    string path,
+    double dur_sec,
+    double gain,
+    double cutoff_start,
+    double cutoff_end,
+    double body_hz,
+    double body_gain,
+    uint32 seed
+) {
+    if (fs.exists(path)) { return; }
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var uint32 state = seed;
+    var double lp = 0.0;
+    var double phase = 0.0;
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        let double att = math.min(1.0, u * 40.0);
+        let double env = att * (1.0 - u) * (1.0 - u);
+        let double cut = cutoff_start + (cutoff_end - cutoff_start) * u;
+        let double a = cut * dt * 6.2831;
+        let double k = math.min(1.0, a / (1.0 + a));
+        lp = lp + (noise_next(&state) - lp) * k;
+        phase = phase + body_hz * dt * 6.2831;
+        let double body = math.sin(phase) * body_gain * (1.0 - u);
+        let double s = (lp * 0.8 + body) * env * gain;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+void function synth_sweep(
+    string path,
+    double dur_sec,
+    double f0,
+    double f1,
+    double gain,
+    double wobble
+) {
+    if (fs.exists(path)) { return; }
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var double phase = 0.0;
+    var uint32 state = 987654321 as uint32;
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        let double freq = f0 + (f1 - f0) * u;
+        let double env = (1.0 - u) * (1.0 - u * 0.5);
+        phase = phase + freq * dt * 6.2831;
+        let double grit = noise_next(&state) * wobble * u;
+        let double s = (math.sin(phase) * 0.8 + math.sin(phase * 2.0) * 0.18 + grit) * env * gain;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+// Two tone brass call for a new wave.
+void function synth_wave_call(string path) {
+    if (fs.exists(path)) { return; }
+    let double dur_sec = 0.7;
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var double p1 = 0.0;
+    var double p2 = 0.0;
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        var double f1 = 196.0;
+        var double f2 = 294.0;
+        if (u >= 0.46) {
+            f1 = 261.63;
+            f2 = 392.0;
+        }
+        p1 = p1 + f1 * dt * 6.2831;
+        p2 = p2 + f2 * dt * 6.2831;
+        var double env = 1.0;
+        if (u < 0.06) { env = u / 0.06; }
+        if (u > 0.90) { env = (1.0 - u) / 0.10; }
+        let double s = (math.sin(p1) * 0.42 + math.sin(p2) * 0.30
+                      + math.sin(p1 * 2.0) * 0.10) * env * 0.6;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+// Descending minor third for the player going down.
+void function synth_fall(string path) {
+    if (fs.exists(path)) { return; }
+    let double dur_sec = 1.1;
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var double phase = 0.0;
+    var uint32 state = 424242 as uint32;
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        let double freq = 330.0 - 190.0 * u;
+        phase = phase + freq * dt * 6.2831;
+        let double env = (1.0 - u);
+        let double rumble = noise_next(&state) * 0.10 * u;
+        let double s = (math.sin(phase) * 0.55 + math.sin(phase * 0.5) * 0.25 + rumble) * env * 0.7;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
+public void function init_assets() {
+    file.mkdir("assets");
+    // Twin machine guns: dry, short, a little body.
+    synth_burst("assets/gun.wav", 0.075, 0.85, 2600.0, 700.0, 150.0, 0.30, 7 as uint32);
+    // Overheat warning hiss.
+    synth_burst("assets/heat.wav", 0.34, 0.5, 3400.0, 900.0, 90.0, 0.10, 33 as uint32);
+    // Explosion: long and dusty.
+    synth_burst("assets/boom.wav", 0.55, 0.95, 900.0, 60.0, 58.0, 0.55, 101 as uint32);
+    // Flak: sharper, shorter.
+    synth_burst("assets/flak.wav", 0.22, 0.7, 1800.0, 240.0, 72.0, 0.30, 555 as uint32);
+    // Balloon pop.
+    synth_burst("assets/pop.wav", 0.16, 0.8, 4200.0, 1200.0, 210.0, 0.20, 909 as uint32);
+    // Hit on the player.
+    synth_burst("assets/hit.wav", 0.28, 0.8, 700.0, 120.0, 110.0, 0.45, 77 as uint32);
+    // Pickup chime.
+    synth_sweep("assets/pickup.wav", 0.24, 620.0, 1240.0, 0.55, 0.02);
+    // Shield deflect.
+    synth_sweep("assets/shield.wav", 0.30, 980.0, 420.0, 0.5, 0.10);
+    // Wave call and boss call.
+    synth_wave_call("assets/wave.wav");
+    synth_sweep("assets/boss.wav", 1.0, 92.0, 48.0, 0.7, 0.20);
+    synth_fall("assets/over.wav");
+}
+
+public void function play_gun() { audio.play_sound("assets/gun.wav"); }
+public void function play_heat() { audio.play_sound("assets/heat.wav"); }
+public void function play_boom() { audio.play_sound("assets/boom.wav"); }
+public void function play_flak() { audio.play_sound("assets/flak.wav"); }
+public void function play_pop() { audio.play_sound("assets/pop.wav"); }
+public void function play_hit() { audio.play_sound("assets/hit.wav"); }
+public void function play_pickup() { audio.play_sound("assets/pickup.wav"); }
+public void function play_shield() { audio.play_sound("assets/shield.wav"); }
+public void function play_wave() { audio.play_sound("assets/wave.wav"); }
+public void function play_boss() { audio.play_sound("assets/boss.wav"); }
+public void function play_over() { audio.play_sound("assets/over.wav"); }

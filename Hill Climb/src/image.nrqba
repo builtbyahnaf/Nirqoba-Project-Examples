@@ -1,0 +1,63 @@
+module image;
+
+import canvas;
+import fs;
+import list;
+
+// -----------------------------------------------------------------------------
+//  IMAGE  ·  the frame as a PPM file
+// -----------------------------------------------------------------------------
+//
+//  A screenshot that works on a machine with no visible window: the game renders
+//  its normal frame into the normal buffer and this writes the pixels out. PPM is
+//  a six byte header and then RGB, which is easy to read and easy to check.
+
+void function push_digits(borrow mut ptr list.List<uint8> out, int value) {
+    var int v = value;
+    if (v <= 0) {
+        list.list_push<uint8>(out, 48 as uint8);
+        return;
+    }
+    var list.List<uint8> rev = list.list_new<uint8>(12);
+    while (v > 0) {
+        list.list_push<uint8>(&rev, (48 + (v % 10)) as uint8);
+        v = v / 10;
+    }
+    var int i = list.list_len<uint8>(&rev) - 1;
+    while (i >= 0) {
+        list.list_push<uint8>(out, list.list_get<uint8>(&rev, i));
+        i = i - 1;
+    }
+}
+
+public int function write_ppm(borrow ptr canvas.Canvas c, string path) {
+    let int w = (*c).width() as int;
+    let int h = (*c).height() as int;
+    var list.List<uint8> out = list.list_new<uint8>(1024);
+    list.list_push<uint8>(&out, 80 as uint8);   // P
+    list.list_push<uint8>(&out, 54 as uint8);   // 6
+    list.list_push<uint8>(&out, 10 as uint8);
+    push_digits(&out, w);
+    list.list_push<uint8>(&out, 32 as uint8);
+    push_digits(&out, h);
+    list.list_push<uint8>(&out, 10 as uint8);
+    list.list_push<uint8>(&out, 50 as uint8);   // 2
+    list.list_push<uint8>(&out, 53 as uint8);   // 5
+    list.list_push<uint8>(&out, 53 as uint8);   // 5
+    list.list_push<uint8>(&out, 10 as uint8);
+
+    var int y = 0;
+    while (y < h) {
+        var int x = 0;
+        while (x < w) {
+            let uint32 px = (*c).get_pixel(x as int32, y as int32);
+            list.list_push<uint8>(&out, ((px >> (16 as uint32)) & (255 as uint32)) as uint8);
+            list.list_push<uint8>(&out, ((px >> (8 as uint32)) & (255 as uint32)) as uint8);
+            list.list_push<uint8>(&out, (px & (255 as uint32)) as uint8);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    fs.write_bytes(path, &out);
+    return w * h;
+}
