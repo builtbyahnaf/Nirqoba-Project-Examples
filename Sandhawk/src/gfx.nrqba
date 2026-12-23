@@ -364,3 +364,33 @@ void function paint_layer(
         x = x + 1;
     }
 }
+
+// One frame of a spinning gold coin. Frame 0 and 2 are full faces, 1 and 3
+// are turned, 2 is the thin edge. Baked once and blitted for every pickup.
+public canvas.Canvas function bake_coin(int frame) {
+    var canvas.Canvas coin = canvas.Canvas.create(18 as int32, 18 as int32);
+    var int half = 8;
+    if (frame == 1) { half = 5; }
+    if (frame == 2) { half = 2; }
+    if (frame == 3) { half = 5; }
+    var int y = 0;
+    while (y < 18) {
+        let double dy = ((y as double) + 0.5 - 9.0) / 8.0;
+        var int x = 0;
+        while (x < 18) {
+            let double dx = ((x as double) + 0.5 - 9.0) / (half as double);
+            let double d = dx * dx + dy * dy;
+            if (d <= 1.0) {
+                var uint32 col = palette.BRASS_DARK;
+                if (d <= 0.74) { col = palette.GOLD; }
+                if (frame != 2 && dx < -0.1 && dy < 0.05 && d <= 0.62 && d > 0.2) {
+                    col = palette.mix(palette.GOLD, palette.WHITE, 140);
+                }
+                coin.set_pixel(x as int32, y as int32, col);
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return coin;
+}

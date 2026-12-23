@@ -186,6 +186,41 @@ void function synth_fall(string path) {
     fs.write_bytes(path, &wav);
 }
 
+// Four note rising phrase, used for rewards and fanfares.
+void function synth_arp(
+    string path,
+    double dur_sec,
+    double gain,
+    double f1,
+    double f2,
+    double f3,
+    double f4
+) {
+    if (fs.exists(path)) { return; }
+    let int n = (dur_sec * (SAMPLE_RATE as double)) as int;
+    var list.List<uint8> wav = list.list_new<uint8>(44 + n * 2);
+    write_wav_header(&wav, n);
+    let double dt = 1.0 / (SAMPLE_RATE as double);
+    var double phase = 0.0;
+    var int i = 0;
+    while (i < n) {
+        let double u = (i as double) / (n as double);
+        var int step = (u * 4.0) as int;
+        if (step > 3) { step = 3; }
+        var double freq = f4;
+        if (step == 0) { freq = f1; }
+        else if (step == 1) { freq = f2; }
+        else if (step == 2) { freq = f3; }
+        phase = phase + freq * dt * 6.2831;
+        let double local = u * 4.0 - (step as double);
+        let double env = (1.0 - local) * (1.0 - u * 0.35);
+        let double s = (math.sin(phase) * 0.62 + math.sin(phase * 2.0) * 0.18) * env * gain;
+        push_sample(&wav, s);
+        i = i + 1;
+    }
+    fs.write_bytes(path, &wav);
+}
+
 public void function init_assets() {
     file.mkdir("assets");
     // Twin machine guns: dry, short, a little body.
@@ -208,6 +243,11 @@ public void function init_assets() {
     synth_wave_call("assets/wave.wav");
     synth_sweep("assets/boss.wav", 1.0, 92.0, 48.0, 0.7, 0.20);
     synth_fall("assets/over.wav");
+    // Reward chimes: coin, kill streak, stage clear fanfare, hangar purchase.
+    synth_sweep("assets/coin.wav", 0.13, 1046.5, 1568.0, 0.5, 0.0);
+    synth_arp("assets/streak.wav", 0.5, 0.55, 523.25, 659.25, 783.99, 1046.5);
+    synth_arp("assets/clear.wav", 1.2, 0.55, 392.0, 523.25, 659.25, 783.99);
+    synth_arp("assets/buy.wav", 0.28, 0.5, 659.25, 880.0, 1108.7, 1318.5);
 }
 
 public void function play_gun() { audio.play_sound("assets/gun.wav"); }
@@ -221,3 +261,7 @@ public void function play_shield() { audio.play_sound("assets/shield.wav"); }
 public void function play_wave() { audio.play_sound("assets/wave.wav"); }
 public void function play_boss() { audio.play_sound("assets/boss.wav"); }
 public void function play_over() { audio.play_sound("assets/over.wav"); }
+public void function play_coin() { audio.play_sound("assets/coin.wav"); }
+public void function play_streak() { audio.play_sound("assets/streak.wav"); }
+public void function play_clear() { audio.play_sound("assets/clear.wav"); }
+public void function play_buy() { audio.play_sound("assets/buy.wav"); }
