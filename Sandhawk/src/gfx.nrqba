@@ -11,108 +11,506 @@ public const int SCREEN_H = 600;
 public const int HUD_Y = 516;
 
 const int TABLE_LEN = 4096;
+const int SEA_Y = 300;
+
+public const int TERRAIN_DUNES = 0;
+public const int TERRAIN_CANYON = 1;
+public const int TERRAIN_COAST = 2;
+public const int TERRAIN_HIGHLANDS = 3;
+public const int TERRAIN_COUNT = 4;
+
+public const int SEASON_SPRING = 0;
+public const int SEASON_SUMMER = 1;
+public const int SEASON_AUTUMN = 2;
+public const int SEASON_WINTER = 3;
+
+public const int TOD_DAWN = 0;
+public const int TOD_DAY = 1;
+public const int TOD_DUSK = 2;
+public const int TOD_NIGHT = 3;
 
 double function noise01(int i, int seed) {
     let double v = math.sin((i as double) * 12.9898 + (seed as double) * 78.233) * 43758.5453;
     return v - math.floor(v);
 }
 
-// A late afternoon sky: dusty blue overhead, apricot at the horizon, one soft sun.
-public canvas.Canvas function bake_sky() {
-    var canvas.Canvas sky = canvas.Canvas.create(VIEW_W as int32, VIEW_H as int32);
-    var int y = 0;
-    while (y < VIEW_H) {
-        let double t = (y as double) / (VIEW_H as double);
-        var uint32 col = palette.SKY_TOP;
-        if (t < 0.18) {
-            col = palette.mix(palette.SKY_TOP, palette.SKY_HIGH, (t / 0.18 * 255.0) as int);
-        } else if (t < 0.38) {
-            col = palette.mix(palette.SKY_HIGH, palette.SKY_MID, ((t - 0.18) / 0.20 * 255.0) as int);
-        } else if (t < 0.58) {
-            col = palette.mix(palette.SKY_MID, palette.SKY_LOW, ((t - 0.38) / 0.20 * 255.0) as int);
-        } else if (t < 0.76) {
-            col = palette.mix(palette.SKY_LOW, palette.SKY_WARM, ((t - 0.58) / 0.18 * 255.0) as int);
+// ------------------------------------------------------------- sector themes
+
+//  Five sector themes cycle through every terrain, season and time of day.
+public int function terrain_for_level(int level_index) {
+    var int idx = level_index % 5;
+    if (idx < 0) { idx = idx + 5; }
+    if (idx == 1) { return TERRAIN_CANYON; }
+    if (idx == 2) { return TERRAIN_COAST; }
+    if (idx == 3) { return TERRAIN_HIGHLANDS; }
+    return TERRAIN_DUNES;
+}
+
+public int function season_for_level(int level_index) {
+    var int idx = level_index % 5;
+    if (idx < 0) { idx = idx + 5; }
+    if (idx == 0) { return SEASON_SUMMER; }
+    if (idx == 1) { return SEASON_SPRING; }
+    if (idx == 2) { return SEASON_AUTUMN; }
+    if (idx == 3) { return SEASON_WINTER; }
+    return SEASON_AUTUMN;
+}
+
+public int function tod_for_level(int level_index) {
+    var int idx = level_index % 5;
+    if (idx < 0) { idx = idx + 5; }
+    if (idx == 0) { return TOD_DUSK; }
+    if (idx == 1) { return TOD_DAY; }
+    if (idx == 2) { return TOD_DAWN; }
+    if (idx == 3) { return TOD_NIGHT; }
+    return TOD_DUSK;
+}
+
+public string function terrain_name(int terrain) {
+    if (terrain == TERRAIN_CANYON) { return "CANYON"; }
+    if (terrain == TERRAIN_COAST) { return "SALT COAST"; }
+    if (terrain == TERRAIN_HIGHLANDS) { return "HIGHLANDS"; }
+    return "DUNES";
+}
+
+public string function season_name(int season) {
+    if (season == SEASON_SPRING) { return "SPRING"; }
+    if (season == SEASON_AUTUMN) { return "AUTUMN"; }
+    if (season == SEASON_WINTER) { return "WINTER"; }
+    return "SUMMER";
+}
+
+public string function tod_name(int tod) {
+    if (tod == TOD_DAWN) { return "DAWN"; }
+    if (tod == TOD_DAY) { return "DAY"; }
+    if (tod == TOD_NIGHT) { return "NIGHT"; }
+    return "DUSK";
+}
+
+public string_owned function theme_line(int terrain, int season, int tod) {
+    return season_name(season) + " " + terrain_name(terrain) + " / " + tod_name(tod);
+}
+
+//  Everything the scenery needs to paint one frame of a theme.
+struct Theme {
+    uint32 sky_top;
+    uint32 sky_high;
+    uint32 sky_mid;
+    uint32 sky_low;
+    uint32 sky_warm;
+    uint32 sky_horizon;
+    uint32 sun_core;
+    uint32 sun_edge;
+    int sun_r;
+    int sun_x;
+    int sun_y;
+    bool night;
+    int star_alpha;
+    uint32 cloud;
+    int cloud_alpha;
+    uint32 haze;
+    uint32 ridge_body;
+    uint32 ridge_lit;
+    uint32 ridge_shade;
+    uint32 far_body;
+    uint32 far_lit;
+    uint32 far_shade;
+    uint32 mid_body;
+    uint32 mid_lit;
+    uint32 mid_shade;
+    uint32 near_body;
+    uint32 near_lit;
+    uint32 near_shade;
+    uint32 cap;
+    int cap_h;
+    bool has_sea;
+    uint32 sea_body;
+    uint32 sea_lit;
+    uint32 sea_shade;
+    uint32 sea_glint;
+    uint32 deco_a;
+    uint32 deco_b;
+    uint32 deco_c;
+    uint32 rock_lit;
+    uint32 rock_body;
+    uint32 rock_shade;
+    uint32 weather;
+    uint32 weather_b;
+}
+
+//  Light of the hour washes over terrain colours.
+uint32 function grade_tod(uint32 col, int tod) {
+    if (tod == TOD_DAWN) {
+        return palette.mix(col, palette.rgb(255, 186, 164), 42);
+    }
+    if (tod == TOD_DAY) {
+        return palette.mix(col, palette.rgb(255, 252, 236), 24);
+    }
+    if (tod == TOD_DUSK) {
+        return palette.mix(col, palette.rgb(255, 146, 92), 34);
+    }
+    return palette.mix(palette.mix(col, palette.rgb(22, 32, 74), 136), palette.BLACK, 14);
+}
+
+Theme function make_theme(int terrain, int season, int tod) {
+    //  Sky, sun and cloud colours for each hour.
+    var uint32 s_top = palette.rgb(52, 84, 108);
+    var uint32 s_high = palette.rgb(88, 118, 132);
+    var uint32 s_mid = palette.rgb(142, 148, 144);
+    var uint32 s_low = palette.rgb(198, 166, 136);
+    var uint32 s_warm = palette.rgb(232, 188, 140);
+    var uint32 s_horizon = palette.rgb(244, 216, 174);
+    var uint32 sun_core = palette.rgb(255, 243, 210);
+    var uint32 sun_edge = palette.rgb(245, 223, 174);
+    var int sun_r = 46;
+    var int sun_x = 742;
+    var int sun_y = 138;
+    var int star_alpha = 16;
+    var uint32 cloud = palette.rgb(245, 227, 199);
+    var int cloud_alpha = 42;
+    var bool night = false;
+
+    if (tod == TOD_DAWN) {
+        s_top = palette.rgb(44, 48, 96);
+        s_high = palette.rgb(92, 78, 134);
+        s_mid = palette.rgb(156, 98, 142);
+        s_low = palette.rgb(212, 128, 136);
+        s_warm = palette.rgb(244, 164, 124);
+        s_horizon = palette.rgb(252, 214, 164);
+        sun_core = palette.rgb(255, 243, 214);
+        sun_edge = palette.rgb(255, 208, 142);
+        sun_r = 46;
+        sun_x = 156;
+        sun_y = 248;
+        star_alpha = 40;
+        cloud = palette.rgb(248, 206, 190);
+        cloud_alpha = 48;
+    } else if (tod == TOD_DAY) {
+        s_top = palette.rgb(40, 104, 160);
+        s_high = palette.rgb(72, 140, 190);
+        s_mid = palette.rgb(120, 178, 210);
+        s_low = palette.rgb(174, 208, 224);
+        s_warm = palette.rgb(214, 228, 222);
+        s_horizon = palette.rgb(242, 240, 224);
+        sun_core = palette.rgb(255, 252, 236);
+        sun_edge = palette.rgb(255, 240, 190);
+        sun_r = 36;
+        sun_x = 792;
+        sun_y = 82;
+        star_alpha = 0;
+        cloud = palette.rgb(255, 255, 255);
+        cloud_alpha = 82;
+    } else if (tod == TOD_NIGHT) {
+        s_top = palette.rgb(8, 12, 30);
+        s_high = palette.rgb(15, 23, 48);
+        s_mid = palette.rgb(25, 37, 70);
+        s_low = palette.rgb(40, 54, 94);
+        s_warm = palette.rgb(60, 72, 116);
+        s_horizon = palette.rgb(88, 98, 138);
+        sun_core = palette.rgb(242, 245, 255);
+        sun_edge = palette.rgb(190, 204, 236);
+        sun_r = 32;
+        sun_x = 762;
+        sun_y = 96;
+        star_alpha = 255;
+        cloud = palette.rgb(118, 130, 168);
+        cloud_alpha = 32;
+        night = true;
+    }
+
+    if (season == SEASON_AUTUMN && tod == TOD_DUSK) {
+        //  Ember waste: a crimson autumn sunset of its own.
+        s_top = palette.rgb(56, 42, 84);
+        s_high = palette.rgb(120, 58, 92);
+        s_mid = palette.rgb(180, 76, 84);
+        s_low = palette.rgb(228, 106, 78);
+        s_warm = palette.rgb(246, 150, 86);
+        s_horizon = palette.rgb(252, 196, 122);
+        sun_core = palette.rgb(255, 236, 178);
+        sun_edge = palette.rgb(255, 170, 92);
+        sun_r = 58;
+        sun_x = 756;
+        sun_y = 196;
+        cloud = palette.rgb(246, 170, 138);
+        cloud_alpha = 52;
+        star_alpha = 26;
+    }
+
+    //  Terrain palettes before light grading.
+    var uint32 f_body = palette.SAND_MID;
+    var uint32 f_lit = palette.SAND_LIGHT;
+    var uint32 f_shade = palette.UMBER;
+    var uint32 m_body = palette.mix(palette.SAND_MID, palette.UMBER, 60);
+    var uint32 m_lit = palette.SAND_LIGHT;
+    var uint32 m_shade = palette.UMBER_DARK;
+    var uint32 n_body = palette.SAND_MID;
+    var uint32 n_lit = palette.SAND_LIGHT;
+    var uint32 n_shade = palette.UMBER;
+    var uint32 rid_body = palette.rgb(122, 100, 112);
+    var uint32 rid_lit = palette.rgb(176, 146, 142);
+    var uint32 rid_shade = palette.rgb(86, 72, 92);
+    var uint32 deco_a = palette.rgb(150, 140, 86);
+    var uint32 deco_b = palette.rgb(108, 100, 66);
+    var uint32 deco_c = palette.rgb(212, 186, 112);
+    var uint32 cap_raw = palette.rgb(246, 248, 252);
+    var int cap_h = 0;
+    var bool has_sea = false;
+    var uint32 sea_body = palette.rgb(46, 110, 134);
+    var uint32 sea_lit = palette.rgb(84, 152, 170);
+    var uint32 sea_shade = palette.rgb(30, 76, 102);
+    var uint32 sea_glint = palette.rgb(236, 244, 236);
+    var uint32 weather = palette.rgb(255, 236, 186);
+    var uint32 weather_b = palette.rgb(230, 200, 140);
+
+    if (terrain == TERRAIN_DUNES) {
+        if (season == SEASON_SPRING) {
+            f_body = palette.mix(palette.SAND_MID, palette.rgb(172, 168, 116), 70);
+            f_lit = palette.mix(palette.SAND_LIGHT, palette.rgb(238, 226, 168), 70);
+            f_shade = palette.mix(palette.UMBER, palette.rgb(112, 102, 74), 70);
+            deco_a = palette.rgb(122, 152, 92);
+            deco_b = palette.rgb(84, 114, 70);
+            deco_c = palette.rgb(246, 196, 204);
+        } else if (season == SEASON_AUTUMN) {
+            f_body = palette.mix(palette.SAND_MID, palette.RUST_LIGHT, 80);
+            f_lit = palette.mix(palette.SAND_LIGHT, palette.GOLD, 90);
+            f_shade = palette.mix(palette.UMBER, palette.RUST_DARK, 70);
+            deco_a = palette.rgb(196, 128, 64);
+            deco_b = palette.rgb(140, 86, 50);
+            deco_c = palette.rgb(248, 190, 92);
+        } else if (season == SEASON_WINTER) {
+            f_body = palette.rgb(188, 184, 190);
+            f_lit = palette.rgb(236, 234, 240);
+            f_shade = palette.rgb(124, 122, 142);
+            deco_a = palette.rgb(158, 170, 190);
+            deco_b = palette.rgb(112, 124, 146);
+            deco_c = palette.rgb(244, 246, 252);
+            cap_h = 3;
+        }
+        m_body = palette.mix(f_body, f_shade, 70);
+        m_lit = f_lit;
+        m_shade = palette.mix(f_shade, palette.BLACK, 24);
+        n_body = f_body;
+        n_lit = f_lit;
+        n_shade = f_shade;
+        rid_body = palette.mix(f_shade, palette.rgb(120, 104, 130), 120);
+        rid_lit = palette.mix(rid_body, palette.SAND_LIGHT, 110);
+        rid_shade = palette.mix(rid_body, palette.rgb(74, 64, 88), 110);
+    } else if (terrain == TERRAIN_CANYON) {
+        if (season == SEASON_SPRING) {
+            f_body = palette.mix(palette.rgb(186, 104, 72), palette.rgb(156, 124, 76), 70);
+            f_lit = palette.mix(palette.rgb(226, 142, 96), palette.rgb(220, 190, 132), 70);
+            f_shade = palette.rgb(108, 64, 48);
+            deco_a = palette.rgb(136, 148, 88);
+            deco_b = palette.rgb(92, 100, 64);
+            deco_c = palette.rgb(240, 198, 206);
+        } else if (season == SEASON_AUTUMN) {
+            f_body = palette.rgb(160, 82, 58);
+            f_lit = palette.rgb(214, 120, 80);
+            f_shade = palette.rgb(102, 48, 40);
+            deco_a = palette.rgb(188, 120, 62);
+            deco_b = palette.rgb(128, 78, 48);
+            deco_c = palette.rgb(246, 184, 92);
+        } else if (season == SEASON_WINTER) {
+            f_body = palette.rgb(154, 134, 136);
+            f_lit = palette.rgb(208, 194, 196);
+            f_shade = palette.rgb(98, 86, 100);
+            deco_a = palette.rgb(150, 158, 174);
+            deco_b = palette.rgb(104, 108, 130);
+            deco_c = palette.rgb(244, 246, 252);
+            cap_h = 4;
         } else {
-            col = palette.mix(palette.SKY_WARM, palette.SKY_HORIZON, ((t - 0.76) / 0.24 * 255.0) as int);
+            f_body = palette.rgb(186, 104, 72);
+            f_lit = palette.rgb(226, 142, 96);
+            f_shade = palette.rgb(122, 60, 46);
+            deco_a = palette.rgb(156, 132, 84);
+            deco_b = palette.rgb(108, 88, 62);
+            deco_c = palette.rgb(206, 166, 104);
         }
-        sky.fill_rect(0 as int32, y as int32, VIEW_W as int32, 1 as int32, col);
-        y = y + 1;
+        m_body = palette.mix(f_body, f_shade, 84);
+        m_lit = palette.mix(f_lit, f_shade, 40);
+        m_shade = palette.mix(f_shade, palette.BLACK, 30);
+        n_body = palette.mix(f_body, f_shade, 40);
+        n_lit = f_lit;
+        n_shade = f_shade;
+        rid_body = palette.mix(f_shade, f_body, 120);
+        rid_lit = palette.mix(f_lit, palette.rgb(224, 164, 124), 90);
+        rid_shade = palette.mix(f_shade, palette.rgb(70, 48, 64), 90);
+    } else if (terrain == TERRAIN_COAST) {
+        has_sea = true;
+        if (season == SEASON_SPRING) {
+            f_body = palette.mix(palette.rgb(216, 190, 144), palette.rgb(220, 204, 160), 90);
+            f_lit = palette.rgb(246, 232, 196);
+            f_shade = palette.mix(palette.rgb(156, 126, 94), palette.rgb(150, 140, 110), 80);
+            sea_body = palette.rgb(44, 116, 124);
+            sea_lit = palette.rgb(96, 164, 164);
+            sea_shade = palette.rgb(28, 80, 92);
+            sea_glint = palette.rgb(238, 248, 240);
+            deco_a = palette.rgb(136, 158, 104);
+            deco_b = palette.rgb(88, 110, 78);
+            deco_c = palette.rgb(246, 202, 208);
+        } else if (season == SEASON_AUTUMN) {
+            f_body = palette.rgb(216, 178, 126);
+            f_lit = palette.rgb(242, 206, 150);
+            f_shade = palette.rgb(150, 108, 82);
+            sea_body = palette.rgb(48, 96, 128);
+            sea_lit = palette.rgb(92, 134, 156);
+            sea_shade = palette.rgb(30, 64, 96);
+            sea_glint = palette.rgb(250, 232, 200);
+            deco_a = palette.rgb(196, 144, 84);
+            deco_b = palette.rgb(128, 90, 58);
+            deco_c = palette.rgb(248, 194, 102);
+        } else if (season == SEASON_WINTER) {
+            f_body = palette.rgb(196, 194, 196);
+            f_lit = palette.rgb(238, 238, 244);
+            f_shade = palette.rgb(136, 140, 156);
+            sea_body = palette.rgb(58, 88, 116);
+            sea_lit = palette.rgb(118, 146, 170);
+            sea_shade = palette.rgb(38, 58, 88);
+            sea_glint = palette.rgb(236, 244, 252);
+            deco_a = palette.rgb(160, 168, 184);
+            deco_b = palette.rgb(108, 116, 140);
+            deco_c = palette.rgb(246, 248, 254);
+        } else {
+            f_body = palette.rgb(216, 190, 144);
+            f_lit = palette.rgb(240, 220, 180);
+            f_shade = palette.rgb(156, 126, 94);
+            deco_a = palette.rgb(160, 150, 96);
+            deco_b = palette.rgb(108, 100, 70);
+            deco_c = palette.rgb(228, 206, 140);
+        }
+        m_body = palette.mix(f_body, f_lit, 80);
+        m_lit = palette.mix(f_lit, palette.CREAM, 80);
+        m_shade = f_shade;
+        n_body = f_body;
+        n_lit = f_lit;
+        n_shade = f_shade;
+        rid_body = palette.rgb(94, 96, 112);
+        rid_lit = palette.rgb(140, 138, 140);
+        rid_shade = palette.rgb(66, 68, 86);
+    } else {
+        //  Highlands: rock peaks, forest belt and a meadow floor.
+        if (season == SEASON_SPRING) {
+            f_body = palette.rgb(132, 130, 120);
+            f_lit = palette.rgb(190, 186, 168);
+            f_shade = palette.rgb(84, 82, 84);
+            m_body = palette.rgb(74, 108, 80);
+            m_lit = palette.rgb(112, 146, 102);
+            m_shade = palette.rgb(46, 74, 62);
+            n_body = palette.rgb(120, 150, 96);
+            n_lit = palette.rgb(164, 190, 120);
+            n_shade = palette.rgb(76, 102, 72);
+            deco_a = palette.rgb(64, 104, 74);
+            deco_b = palette.rgb(92, 68, 48);
+            deco_c = palette.rgb(244, 196, 206);
+            cap_raw = palette.rgb(238, 232, 234);
+            cap_h = 6;
+        } else if (season == SEASON_AUTUMN) {
+            f_body = palette.rgb(138, 120, 108);
+            f_lit = palette.rgb(196, 168, 136);
+            f_shade = palette.rgb(88, 72, 74);
+            m_body = palette.rgb(134, 98, 62);
+            m_lit = palette.rgb(182, 138, 78);
+            m_shade = palette.rgb(88, 60, 48);
+            n_body = palette.rgb(156, 126, 82);
+            n_lit = palette.rgb(204, 170, 112);
+            n_shade = palette.rgb(100, 78, 60);
+            deco_a = palette.rgb(188, 120, 58);
+            deco_b = palette.rgb(96, 66, 46);
+            deco_c = palette.rgb(244, 186, 92);
+        } else if (season == SEASON_WINTER) {
+            f_body = palette.rgb(150, 148, 164);
+            f_lit = palette.rgb(214, 214, 228);
+            f_shade = palette.rgb(98, 98, 122);
+            m_body = palette.rgb(112, 120, 140);
+            m_lit = palette.rgb(164, 172, 192);
+            m_shade = palette.rgb(74, 80, 106);
+            n_body = palette.rgb(206, 210, 224);
+            n_lit = palette.rgb(242, 244, 252);
+            n_shade = palette.rgb(150, 154, 180);
+            deco_a = palette.rgb(70, 92, 102);
+            deco_b = palette.rgb(76, 66, 72);
+            deco_c = palette.rgb(246, 248, 255);
+            cap_h = 14;
+        } else {
+            f_body = palette.rgb(130, 122, 116);
+            f_lit = palette.rgb(184, 172, 156);
+            f_shade = palette.rgb(80, 74, 78);
+            m_body = palette.rgb(60, 92, 74);
+            m_lit = palette.rgb(92, 124, 92);
+            m_shade = palette.rgb(40, 64, 58);
+            n_body = palette.rgb(106, 132, 88);
+            n_lit = palette.rgb(146, 168, 108);
+            n_shade = palette.rgb(66, 88, 64);
+            deco_a = palette.rgb(52, 88, 68);
+            deco_b = palette.rgb(86, 62, 44);
+            deco_c = palette.rgb(108, 140, 92);
+        }
+        rid_body = palette.mix(f_shade, palette.rgb(104, 100, 118), 100);
+        rid_lit = palette.mix(rid_body, palette.CREAM, 100);
+        rid_shade = palette.mix(rid_body, palette.rgb(60, 58, 80), 100);
     }
 
-    // Haze band that softens the horizon.
-    var int hy = 250;
-    while (hy < 340) {
-        let int alpha = 8 + ((hy - 250) * 18) / 90;
-        sky.fill_rect_alpha(0 as int32, hy as int32, VIEW_W as int32, 1 as int32,
-            palette.argb(alpha, 246, 226, 190));
-        hy = hy + 1;
+    //  Weather that drifts in front of the terrain.
+    if (season == SEASON_SPRING) {
+        weather = palette.rgb(250, 208, 216);
+        weather_b = palette.rgb(230, 156, 178);
+    } else if (season == SEASON_AUTUMN) {
+        weather = palette.rgb(236, 150, 70);
+        weather_b = palette.rgb(176, 88, 50);
+    } else if (season == SEASON_WINTER) {
+        weather = palette.rgb(244, 248, 255);
+        weather_b = palette.rgb(198, 212, 238);
+    } else if (night) {
+        weather = palette.rgb(214, 238, 150);
+        weather_b = palette.rgb(160, 200, 110);
     }
 
-    // Sun with two soft halos.
-    let int32 sun_x = 742 as int32;
-    let int32 sun_y = 138 as int32;
-    sky.draw_circle(sun_x, sun_y, 78 as int32, palette.argb(12, 255, 240, 205));
-    sky.draw_circle(sun_x, sun_y, 66 as int32, palette.argb(18, 255, 243, 212));
-    sky.draw_circle(sun_x, sun_y, 56 as int32, palette.argb(30, 255, 246, 220));
-    sky.draw_circle(sun_x, sun_y, 48 as int32, palette.SUN_EDGE);
-    sky.draw_circle(sun_x, sun_y, 44 as int32, palette.SUN_CORE);
+    //  Aerial perspective pushes the far layers toward sky colour.
+    f_body = palette.mix(f_body, s_horizon, 92);
+    f_lit = palette.mix(f_lit, s_warm, 62);
+    f_shade = palette.mix(f_shade, s_mid, 62);
+    rid_body = palette.mix(rid_body, s_mid, 64);
+    rid_lit = palette.mix(rid_lit, sun_core, 55);
+    rid_shade = palette.mix(rid_shade, s_top, 62);
+    f_body = grade_tod(f_body, tod);
+    f_lit = grade_tod(f_lit, tod);
+    f_shade = grade_tod(f_shade, tod);
+    rid_body = grade_tod(rid_body, tod);
+    rid_lit = grade_tod(rid_lit, tod);
+    rid_shade = grade_tod(rid_shade, tod);
+    m_body = grade_tod(m_body, tod);
+    m_lit = grade_tod(m_lit, tod);
+    m_shade = grade_tod(m_shade, tod);
+    n_body = grade_tod(n_body, tod);
+    n_lit = grade_tod(n_lit, tod);
+    n_shade = grade_tod(n_shade, tod);
+    deco_a = grade_tod(deco_a, tod);
+    deco_b = grade_tod(deco_b, tod);
+    deco_c = grade_tod(deco_c, tod);
+    let uint32 cap_col = palette.mix(grade_tod(cap_raw, tod), palette.WHITE, 42);
+    let uint32 rock_lit = grade_tod(palette.mix(n_lit, palette.WHITE, 30), tod);
+    let uint32 rock_body = grade_tod(palette.mix(n_lit, n_shade, 110), tod);
+    let uint32 rock_shade = n_shade;
+    let uint32 haze = palette.mix(s_horizon, s_warm, 120);
 
-    // Thin evening clouds, low contrast.
-    sky.draw_ellipse_alpha(180 as int32, 96 as int32, 132 as int32, 10 as int32, palette.argb(38, 244, 226, 198));
-    sky.draw_ellipse_alpha(520 as int32, 62 as int32, 170 as int32, 8 as int32, palette.argb(30, 244, 226, 198));
-    sky.draw_ellipse_alpha(700 as int32, 214 as int32, 210 as int32, 9 as int32, palette.argb(34, 250, 230, 200));
-    return sky;
+    return Theme {
+        sky_top: s_top, sky_high: s_high, sky_mid: s_mid, sky_low: s_low,
+        sky_warm: s_warm, sky_horizon: s_horizon,
+        sun_core: sun_core, sun_edge: sun_edge, sun_r: sun_r, sun_x: sun_x, sun_y: sun_y,
+        night: night, star_alpha: star_alpha, cloud: cloud, cloud_alpha: cloud_alpha, haze: haze,
+        ridge_body: rid_body, ridge_lit: rid_lit, ridge_shade: rid_shade,
+        far_body: f_body, far_lit: f_lit, far_shade: f_shade,
+        mid_body: m_body, mid_lit: m_lit, mid_shade: m_shade,
+        near_body: n_body, near_lit: n_lit, near_shade: n_shade,
+        cap: cap_col, cap_h: cap_h,
+        has_sea: has_sea, sea_body: sea_body, sea_lit: sea_lit, sea_shade: sea_shade, sea_glint: sea_glint,
+        deco_a: deco_a, deco_b: deco_b, deco_c: deco_c,
+        rock_lit: rock_lit, rock_body: rock_body, rock_shade: rock_shade,
+        weather: weather, weather_b: weather_b
+    };
 }
 
-public canvas.Canvas function bake_cloud(int kind) {
-    var int w = 200;
-    var int h = 76;
-    if (kind == 1) { w = 148; h = 58; }
-    if (kind == 2) { w = 250; h = 84; }
-    var canvas.Canvas cloud = canvas.Canvas.create(w as int32, h as int32);
-    let double base_y = (h as double) * 0.66;
-
-    var int y = 0;
-    while (y < h) {
-        var int x = 0;
-        while (x < w) {
-            var double cover = 0.0;
-            var int p = 0;
-            while (p < 6) {
-                let double f = (p as double) / 5.0;
-                let double bump = math.sin(f * math.PI);
-                let double cx = (w as double) * (0.18 + 0.64 * f);
-                let double rx = (w as double) * (0.13 + 0.09 * bump) + (kind as double) * 3.0;
-                let double ry = (h as double) * (0.22 + 0.24 * bump);
-                let double cy = base_y - ry * 0.55 + math.sin(f * 4.0 + (kind as double) * 1.7) * (h as double) * 0.03;
-                let double dx = ((x as double) + 0.5 - cx) / rx;
-                let double dy = ((y as double) + 0.5 - cy) / ry;
-                let double d2 = dx * dx + dy * dy;
-                var double c = 0.0;
-                if (d2 < 1.0) {
-                    c = (1.0 - d2) * 2.4;
-                    if (c > 1.0) { c = 1.0; }
-                }
-                if (c > cover) { cover = c; }
-                p = p + 1;
-            }
-            if (cover > 0.02) {
-                let double t = ((base_y - (y as double)) / ((h as double) * 0.55));
-                var double lit = 0.5 + t * 0.5;
-                if (lit < 0.0) { lit = 0.0; }
-                if (lit > 1.0) { lit = 1.0; }
-                let int a = (cover * 150.0) as int;
-                let int cr = (204.0 + lit * 51.0) as int;
-                let int cg = (196.0 + lit * 52.0) as int;
-                let int cb = (184.0 + lit * 52.0) as int;
-                cloud.set_pixel(x as int32, y as int32, palette.argb(a, cr, cg, cb));
-            }
-            x = x + 1;
-        }
-        y = y + 1;
-    }
-    return cloud;
-}
+// ------------------------------------------------------------- baked sprites
 
 public canvas.Canvas function bake_shadow(int w, int h) {
     var canvas.Canvas shadow = canvas.Canvas.create(w as int32, h as int32);
@@ -134,235 +532,6 @@ public canvas.Canvas function bake_shadow(int w, int h) {
         y = y + 1;
     }
     return shadow;
-}
-
-// Four parallax layers plus drifting clouds and scrub. All geometry is baked
-// once into fixed tables, so a frame only walks columns.
-public class Scenery {
-    private canvas.Canvas sky;
-    private canvas.Canvas cloud_a;
-    private canvas.Canvas cloud_b;
-    private canvas.Canvas cloud_c;
-    private list.List<int> far_ridge;
-    private list.List<int> far_dunes;
-    private list.List<int> mid_dunes;
-    private list.List<int> near_dunes;
-    private list.List<int> cloud_x;
-    private list.List<int> cloud_y;
-    private list.List<int> cloud_kind;
-    private list.List<int> cloud_speed;
-    private list.List<int> scrub_x;
-    private list.List<int> scrub_kind;
-
-    public static function create() -> Scenery {
-        var list.List<int> far_ridge = list.list_new<int>(TABLE_LEN);
-        var list.List<int> far_dunes = list.list_new<int>(TABLE_LEN);
-        var list.List<int> mid_dunes = list.list_new<int>(TABLE_LEN);
-        var list.List<int> near_dunes = list.list_new<int>(TABLE_LEN);
-
-        var int i = 0;
-        while (i < TABLE_LEN) {
-            let double u = (i as double) / (TABLE_LEN as double);
-            let double a0 = u * math.TAU;
-
-            // Flat topped mesas: high where the ridge signal crosses a threshold.
-            let double mesa = math.sin(a0 * 2.0 + 0.4) * 0.62 + math.sin(a0 * 5.0 + 1.7) * 0.38;
-            var double r0 = 304.0 - 5.0 - noise01(i, 3) * 5.0;
-            if (mesa > 0.16) {
-                r0 = 304.0 - 34.0 - (mesa - 0.16) * 34.0;
-            }
-            list.list_push<int>(&far_ridge, r0 as int);
-
-            let double d1 = math.sin(a0 * 3.0 + 0.7) * 0.70 + math.sin(a0 * 7.0 + 2.2) * 0.30;
-            list.list_push<int>(&far_dunes, (352.0 - d1 * 22.0) as int);
-
-            let double d2 = math.sin(a0 * 2.0 + 2.1) * 0.70 + math.sin(a0 * 5.0 + 0.4) * 0.30
-                          + math.sin(a0 * 11.0 + 1.9) * 0.12;
-            list.list_push<int>(&mid_dunes, (408.0 - d2 * 36.0) as int);
-
-            let double d3 = math.sin(a0 * 1.0 + 4.0) * 0.78 + math.sin(a0 * 3.0 + 1.1) * 0.32
-                          + math.sin(a0 * 9.0 + 2.2) * 0.16;
-            list.list_push<int>(&near_dunes, (478.0 - d3 * 20.0) as int);
-
-            i = i + 1;
-        }
-
-        var list.List<int> cloud_x = list.list_new<int>(8);
-        var list.List<int> cloud_y = list.list_new<int>(8);
-        var list.List<int> cloud_kind = list.list_new<int>(8);
-        var list.List<int> cloud_speed = list.list_new<int>(8);
-        list.list_push<int>(&cloud_x, 120);  list.list_push<int>(&cloud_y, 84);  list.list_push<int>(&cloud_kind, 1); list.list_push<int>(&cloud_speed, 14);
-        list.list_push<int>(&cloud_x, 470);  list.list_push<int>(&cloud_y, 128); list.list_push<int>(&cloud_kind, 0); list.list_push<int>(&cloud_speed, 22);
-        list.list_push<int>(&cloud_x, 760);  list.list_push<int>(&cloud_y, 54);  list.list_push<int>(&cloud_kind, 2); list.list_push<int>(&cloud_speed, 9);
-        list.list_push<int>(&cloud_x, 260);  list.list_push<int>(&cloud_y, 206); list.list_push<int>(&cloud_kind, 1); list.list_push<int>(&cloud_speed, 30);
-        list.list_push<int>(&cloud_x, 900);  list.list_push<int>(&cloud_y, 196); list.list_push<int>(&cloud_kind, 0); list.list_push<int>(&cloud_speed, 18);
-
-        var list.List<int> scrub_x = list.list_new<int>(26);
-        var list.List<int> scrub_kind = list.list_new<int>(26);
-        i = 0;
-        while (i < 26) {
-            list.list_push<int>(&scrub_x, i * 173 + 61);
-            list.list_push<int>(&scrub_kind, i % 4);
-            i = i + 1;
-        }
-
-        return Scenery {
-            sky: bake_sky(),
-            cloud_a: bake_cloud(0),
-            cloud_b: bake_cloud(1),
-            cloud_c: bake_cloud(2),
-            far_ridge: far_ridge,
-            far_dunes: far_dunes,
-            mid_dunes: mid_dunes,
-            near_dunes: near_dunes,
-            cloud_x: cloud_x,
-            cloud_y: cloud_y,
-            cloud_kind: cloud_kind,
-            cloud_speed: cloud_speed,
-            scrub_x: scrub_x,
-            scrub_kind: scrub_kind
-        };
-    }
-
-    public int function ground_y(int world_x) {
-        return table_at(&self.near_dunes, world_x);
-    }
-
-    public int function horizon_dune_y(int world_x) {
-        return table_at(&self.mid_dunes, world_x);
-    }
-
-    public void function draw(
-        borrow mut ptr canvas.Canvas target,
-        double scroll,
-        double time,
-        int shake_x,
-        int shake_y
-    ) {
-        (*target).clear(palette.SKY_HORIZON);
-        (*target).blit_copy(&self.sky, shake_x, shake_y);
-
-        // Clouds drift at their own rates.
-        var int i = 0;
-        while (i < list.list_len<int>(&self.cloud_x)) {
-            let int base_x = list.list_get<int>(&self.cloud_x, i);
-            let int base_y = list.list_get<int>(&self.cloud_y, i);
-            let int kind = list.list_get<int>(&self.cloud_kind, i);
-            let int spd = list.list_get<int>(&self.cloud_speed, i);
-            let double travel = scroll * ((spd as double) / 100.0) + time * 3.0;
-            var int cx = base_x - (travel as int);
-            let int span = VIEW_W + 400;
-            cx = cx % span;
-            if (cx < 0) { cx = cx + span; }
-            cx = cx - 240;
-            if (kind == 0) {
-                (*target).blit_alpha(&self.cloud_a, cx + shake_x, base_y + shake_y);
-            } else if (kind == 1) {
-                (*target).blit_alpha(&self.cloud_b, cx + shake_x, base_y + shake_y);
-            } else {
-                (*target).blit_alpha(&self.cloud_c, cx + shake_x, base_y + shake_y);
-            }
-            i = i + 1;
-        }
-
-        // Distant mesas.
-        paint_layer(target, &self.far_ridge, scroll * 0.12, shake_x, shake_y,
-            palette.MAUVE_DARK, palette.MAUVE, palette.mix(palette.MAUVE_DARK, palette.MAUVE, 90),
-            false, 0);
-
-        // Haze between the mesas and the dunes.
-        (*target).fill_rect_alpha(shake_x as int32, 292 as int32, VIEW_W as int32, 74 as int32,
-            palette.argb(16, 246, 224, 186));
-
-        // Far dunes, pale with aerial perspective.
-        let uint32 far_body = palette.mix(palette.MAUVE, palette.SAND_LIGHT, 120);
-        let uint32 far_lit = palette.mix(far_body, palette.CREAM, 70);
-        let uint32 far_shade = palette.mix(far_body, palette.MAUVE_DARK, 70);
-        paint_layer(target, &self.far_dunes, scroll * 0.30, shake_x, shake_y,
-            far_body, far_lit, far_shade, false, 0);
-
-        // Mid dunes.
-        paint_layer(target, &self.mid_dunes, scroll * 0.62, shake_x, shake_y,
-            palette.SAND_MID, palette.SAND_LIGHT, palette.UMBER, false, 0);
-
-        // Scrub and rocks riding the near dune.
-        i = 0;
-        while (i < list.list_len<int>(&self.scrub_x)) {
-            let int base = list.list_get<int>(&self.scrub_x, i);
-            let int kind = list.list_get<int>(&self.scrub_kind, i);
-            var int sx = base - (scroll as int);
-            let int span = TABLE_LEN;
-            sx = sx % span;
-            if (sx < 0) { sx = sx + span; }
-            if (sx > -20 && sx < VIEW_W + 20) {
-                let int gy = self.ground_y((sx as int) + (scroll as int)) + shake_y;
-                if (kind == 0) {
-                    (*target).fill_rect((sx + shake_x) as int32, (gy - 4) as int32, 5 as int32, 2 as int32, palette.OLIVE_DARK);
-                    (*target).fill_rect((sx + 1 + shake_x) as int32, (gy - 7) as int32, 2 as int32, 4 as int32, palette.OLIVE);
-                    (*target).set_pixel((sx - 1 + shake_x) as int32, (gy - 5) as int32, palette.OLIVE);
-                } else if (kind == 1) {
-                    (*target).fill_rect((sx + shake_x) as int32, (gy - 3) as int32, 7 as int32, 3 as int32, palette.UMBER_DARK);
-                    (*target).set_pixel((sx + 2 + shake_x) as int32, (gy - 4) as int32, palette.SAND_MID);
-                } else if (kind == 2) {
-                    (*target).fill_rect((sx + shake_x) as int32, (gy - 7) as int32, 2 as int32, 6 as int32, palette.UMBER_DARK);
-                    (*target).fill_rect((sx - 2 + shake_x) as int32, (gy - 8) as int32, 6 as int32, 2 as int32, palette.OLIVE);
-                } else {
-                    (*target).fill_rect((sx + shake_x) as int32, (gy - 2) as int32, 9 as int32, 2 as int32, palette.SAND_MID);
-                }
-            }
-            i = i + 1;
-        }
-
-        // Near dunes, the darkest band.
-        paint_layer(target, &self.near_dunes, scroll, shake_x, shake_y,
-            palette.UMBER, palette.SAND_MID, palette.UMBER_DARK, true, 0);
-    }
-}
-
-int function table_at(borrow ptr list.List<int> table, int world_x) {
-    var int idx = world_x % TABLE_LEN;
-    if (idx < 0) { idx = idx + TABLE_LEN; }
-    return list.list_get<int>(table, idx);
-}
-
-void function paint_layer(
-    borrow mut ptr canvas.Canvas target,
-    borrow mut ptr list.List<int> table,
-    double scroll,
-    int shake_x,
-    int shake_y,
-    uint32 body,
-    uint32 lit,
-    uint32 shade,
-    bool speckle,
-    int lift
-) {
-    let int w = (*target).width() as int;
-    var int x = 0;
-    while (x < w) {
-        let int world = (x as int) + (scroll as int);
-        let int h = table_at(table, world) - lift + shake_y;
-        let int h2 = table_at(table, world + 10) - lift + shake_y;
-        let int h0 = table_at(table, world - 10) - lift + shake_y;
-        let int slope = h2 - h0;
-        var uint32 fill = body;
-        if (slope > 5) {
-            fill = shade;
-        } else if (slope < -5) {
-            fill = lit;
-        }
-        (*target).fill_span((x + shake_x) as int32, h as int32, (VIEW_H + shake_y) as int32, fill);
-        (*target).fill_span((x + shake_x) as int32, h as int32, (h + 2) as int32, lit);
-        if (speckle) {
-            if ((x + h) % 17 == 0) {
-                (*target).fill_span((x + shake_x) as int32, (h + 7) as int32, (h + 9) as int32, shade);
-            }
-            if ((x * 3 + h) % 29 == 0) {
-                (*target).fill_span((x + shake_x) as int32, (h + 13) as int32, (h + 14) as int32, shade);
-            }
-        }
-        x = x + 1;
-    }
 }
 
 // One frame of a spinning gold coin. Frame 0 and 2 are full faces, 1 and 3
@@ -393,4 +562,545 @@ public canvas.Canvas function bake_coin(int frame) {
         y = y + 1;
     }
     return coin;
+}
+
+//  Small escort plane that flies beside the player while WINGMAN is active.
+public canvas.Canvas function bake_wingman() {
+    var canvas.Canvas c = canvas.Canvas.create(34 as int32, 20 as int32);
+    c.draw_ellipse(16 as int32, 10 as int32, 12 as int32, 5 as int32, palette.INK_SOFT);
+    c.fill_rect(5 as int32, 8 as int32, 24 as int32, 5 as int32, palette.rgb(232, 217, 188));
+    c.fill_rect(28 as int32, 9 as int32, 4 as int32, 3 as int32, palette.RUST);
+    c.fill_rect(9 as int32, 4 as int32, 10 as int32, 4 as int32, palette.RUST_LIGHT);
+    c.fill_rect(9 as int32, 12 as int32, 10 as int32, 4 as int32, palette.RUST_DARK);
+    c.fill_rect(4 as int32, 6 as int32, 3 as int32, 8 as int32, palette.BRASS_DARK);
+    c.fill_rect(14 as int32, 9 as int32, 4 as int32, 3 as int32, palette.rgb(110, 150, 158));
+    c.fill_rect(2 as int32, 8 as int32, 2 as int32, 4 as int32, palette.argb(110, 246, 235, 210));
+    return c;
+}
+
+// ------------------------------------------------------------- scenery
+
+//  Terrain geometry is baked once into fixed tables: four terrains times four
+//  parallax layers. Season and time of day only change colour, weather and sky.
+public class Scenery {
+    private list.List<int> far_ridge;
+    private list.List<int> far_dunes;
+    private list.List<int> mid_dunes;
+    private list.List<int> near_dunes;
+
+    public static function create() -> Scenery {
+        var list.List<int> far_ridge = list.list_new<int>(TABLE_LEN * 4);
+        var list.List<int> far_dunes = list.list_new<int>(TABLE_LEN * 4);
+        var list.List<int> mid_dunes = list.list_new<int>(TABLE_LEN * 4);
+        var list.List<int> near_dunes = list.list_new<int>(TABLE_LEN * 4);
+
+        var int t = 0;
+        while (t < TERRAIN_COUNT) {
+            var int i = 0;
+            while (i < TABLE_LEN) {
+                let double u = (i as double) / (TABLE_LEN as double);
+                let double a0 = u * math.TAU;
+                var int ridge = 300;
+                var int far_y = 352;
+                var int mid_y = 408;
+                var int near_y = 478;
+                if (t == TERRAIN_DUNES) {
+                    //  Flat-topped mesas on the horizon, rolling dunes in front.
+                    let double mesa = math.sin(a0 * 2.0 + 0.4) * 0.62 + math.sin(a0 * 5.0 + 1.7) * 0.38;
+                    var double r0 = 304.0 - 5.0 - noise01(i, 3) * 5.0;
+                    if (mesa > 0.16) {
+                        r0 = 304.0 - 34.0 - (mesa - 0.16) * 34.0;
+                    }
+                    ridge = r0 as int;
+                    let double d1 = math.sin(a0 * 3.0 + 0.7) * 0.70 + math.sin(a0 * 7.0 + 2.2) * 0.30;
+                    far_y = (352.0 - d1 * 22.0) as int;
+                    let double d2 = math.sin(a0 * 2.0 + 2.1) * 0.70 + math.sin(a0 * 5.0 + 0.4) * 0.30
+                                  + math.sin(a0 * 11.0 + 1.9) * 0.12;
+                    mid_y = (408.0 - d2 * 36.0) as int;
+                    let double d3 = math.sin(a0 * 1.0 + 4.0) * 0.78 + math.sin(a0 * 3.0 + 1.1) * 0.32
+                                  + math.sin(a0 * 9.0 + 2.2) * 0.16;
+                    near_y = (478.0 - d3 * 20.0) as int;
+                } else if (t == TERRAIN_CANYON) {
+                    //  Tall stepped mesas and rock shelves.
+                    let double m = math.sin(a0 * 2.0 + 1.1) * 0.60 + math.sin(a0 * 4.0 + 0.3) * 0.40;
+                    var double r0 = 300.0 - 6.0 - noise01(i, 5) * 3.0;
+                    if (m > 0.22) {
+                        r0 = 300.0 - 24.0 - (m - 0.22) * 86.0;
+                    }
+                    ridge = r0 as int;
+                    let double f = math.sin(a0 * 3.0 + 0.5) * 0.50 + math.sin(a0 * 6.0 + 1.3) * 0.50;
+                    var double f0 = 356.0 - 4.0;
+                    if (f > 0.1) { f0 = 356.0 - 10.0 - (f - 0.1) * 36.0; }
+                    far_y = f0 as int;
+                    let double m2 = math.sin(a0 * 2.0 + 3.0) * 0.60 + math.sin(a0 * 5.0 + 0.8) * 0.40;
+                    var double m0 = 412.0 - 4.0;
+                    if (m2 > 0.05) { m0 = 412.0 - 12.0 - m2 * 40.0; }
+                    mid_y = m0 as int;
+                    let double n = math.sin(a0 * 1.0 + 2.4) * 0.70 + math.sin(a0 * 3.0 + 0.2) * 0.30;
+                    near_y = (480.0 - n * 14.0 - math.max(0.0, n - 0.3) * 10.0) as int;
+                } else if (t == TERRAIN_COAST) {
+                    //  Island silhouettes at sea level, then low salt bars.
+                    let double isl = math.sin(a0 * 2.0 + 1.9) * 0.60 + math.sin(a0 * 5.0 + 0.6) * 0.40;
+                    var double r0 = 303.0 - noise01(i, 9) * 1.5;
+                    if (isl > 0.42) { r0 = 303.0 - 3.0 - (isl - 0.42) * 92.0; }
+                    ridge = r0 as int;
+                    let double s1 = math.sin(a0 * 3.0 + 0.9) * 0.60 + math.sin(a0 * 7.0 + 2.4) * 0.40;
+                    far_y = (374.0 - s1 * 7.0) as int;
+                    let double s2 = math.sin(a0 * 2.0 + 3.3) * 0.70 + math.sin(a0 * 5.0 + 1.2) * 0.30;
+                    mid_y = (424.0 - s2 * 12.0) as int;
+                    let double s3 = math.sin(a0 * 1.0 + 1.4) * 0.80 + math.sin(a0 * 4.0 + 2.7) * 0.20;
+                    near_y = (482.0 - s3 * 12.0) as int;
+                } else {
+                    //  Highland peaks, forest belt and meadow.
+                    let double p1 = math.abs(math.sin(a0 * 2.0 + 0.6)) * 0.72
+                                  + math.abs(math.sin(a0 * 4.5 + 1.3)) * 0.28;
+                    ridge = (302.0 - 12.0 - p1 * p1 * 118.0 - noise01(i, 11) * 4.0) as int;
+                    let double h1 = math.sin(a0 * 3.0 + 0.2) * 0.60 + math.sin(a0 * 8.0 + 1.0) * 0.40;
+                    far_y = (354.0 - h1 * 20.0) as int;
+                    let double h2 = math.sin(a0 * 2.0 + 2.8) * 0.60 + math.sin(a0 * 7.0 + 0.5) * 0.30;
+                    mid_y = (414.0 - h2 * 26.0 - math.abs(math.sin(a0 * 22.0 + 0.3)) * 6.0) as int;
+                    let double h3 = math.sin(a0 * 1.0 + 4.4) * 0.75 + math.sin(a0 * 3.0 + 0.9) * 0.30;
+                    near_y = (480.0 - h3 * 18.0 - math.abs(math.sin(a0 * 19.0 + 1.2)) * 3.0) as int;
+                }
+                list.list_push<int>(&far_ridge, ridge);
+                list.list_push<int>(&far_dunes, far_y);
+                list.list_push<int>(&mid_dunes, mid_y);
+                list.list_push<int>(&near_dunes, near_y);
+                i = i + 1;
+            }
+            t = t + 1;
+        }
+
+        return Scenery {
+            far_ridge: far_ridge,
+            far_dunes: far_dunes,
+            mid_dunes: mid_dunes,
+            near_dunes: near_dunes
+        };
+    }
+
+    public function ground_y(int terrain, int world_x) -> int {
+        return table_at(&self.near_dunes, terrain, world_x);
+    }
+
+    public function horizon_dune_y(int terrain, int world_x) -> int {
+        return table_at(&self.mid_dunes, terrain, world_x);
+    }
+
+    public void function draw(
+        borrow mut ptr canvas.Canvas target,
+        double scroll,
+        double time,
+        int shake_x,
+        int shake_y,
+        int terrain,
+        int season,
+        int tod
+    ) {
+        let Theme th = make_theme(terrain, season, tod);
+
+        //  Sky: six colour stops blended smoothly from zenith to horizon.
+        var int y = 0;
+        while (y < VIEW_H) {
+            let double t = (y as double) / (VIEW_H as double);
+            var uint32 col = th.sky_top;
+            if (t < 0.20) {
+                col = palette.mix(th.sky_top, th.sky_high, ((t / 0.20) * 255.0) as int);
+            } else if (t < 0.42) {
+                col = palette.mix(th.sky_high, th.sky_mid, (((t - 0.20) / 0.22) * 255.0) as int);
+            } else if (t < 0.62) {
+                col = palette.mix(th.sky_mid, th.sky_low, (((t - 0.42) / 0.20) * 255.0) as int);
+            } else if (t < 0.78) {
+                col = palette.mix(th.sky_low, th.sky_warm, (((t - 0.62) / 0.16) * 255.0) as int);
+            } else {
+                col = palette.mix(th.sky_warm, th.sky_horizon, (((t - 0.78) / 0.22) * 255.0) as int);
+            }
+            (*target).fill_rect(0 as int32, y as int32, VIEW_W as int32, 1 as int32, col);
+            y = y + 1;
+        }
+
+        //  Stars fade in at dawn and shine all night.
+        if (th.star_alpha > 0) {
+            var int si = 0;
+            while (si < 90) {
+                let double sx0 = noise01(si, 301) * 960.0;
+                let double sy0 = noise01(si, 307) * 336.0;
+                let double kind = noise01(si, 311);
+                if (kind > 0.32) {
+                    let double tw = 0.55 + 0.45 * math.sin(time * 1.9 + (si as double) * 1.37);
+                    var int a = (tw * (th.star_alpha as double)) as int;
+                    if (sy0 > 290.0) { a = a * ((336.0 - sy0) / 46.0) as int; }
+                    if (a > 4) {
+                        var uint32 sc = palette.rgb(236, 240, 255);
+                        if (kind > 0.86) { sc = palette.rgb(255, 236, 200); }
+                        let int sx_i = sx0 as int;
+                        let int sy_i = sy0 as int;
+                        (*target).fill_rect(sx_i as int32, sy_i as int32, 1 as int32, 1 as int32, palette.with_alpha(sc, a));
+                        if (kind > 0.80) {
+                            let int pa = a / 2;
+                            (*target).fill_rect((sx_i - 1) as int32, sy_i as int32, 3 as int32, 1 as int32, palette.with_alpha(sc, pa));
+                            (*target).fill_rect(sx_i as int32, (sy_i - 1) as int32, 1 as int32, 3 as int32, palette.with_alpha(sc, pa));
+                        }
+                    }
+                }
+                si = si + 1;
+            }
+        }
+
+        //  Sun or moon with soft halo rings.
+        if (th.night) {
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r + 20) as int32, palette.with_alpha(th.sun_edge, 14));
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r + 10) as int32, palette.with_alpha(th.sun_edge, 26));
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, th.sun_r as int32, th.sun_edge);
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r - 5) as int32, th.sun_core);
+            //  Two soft craters.
+            (*target).draw_circle((th.sun_x - 9) as int32, (th.sun_y - 6) as int32, 6 as int32, palette.mix(th.sun_core, th.sun_edge, 130));
+            (*target).draw_circle((th.sun_x + 10) as int32, (th.sun_y + 9) as int32, 4 as int32, palette.mix(th.sun_core, th.sun_edge, 110));
+            (*target).draw_circle((th.sun_x - 2) as int32, (th.sun_y + 13) as int32, 3 as int32, palette.mix(th.sun_core, th.sun_edge, 90));
+        } else {
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r + 36) as int32, palette.with_alpha(th.sun_edge, 12));
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r + 22) as int32, palette.with_alpha(th.sun_edge, 18));
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r + 11) as int32, palette.with_alpha(th.sun_core, 30));
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, th.sun_r as int32, th.sun_edge);
+            (*target).draw_circle(th.sun_x as int32, th.sun_y as int32, (th.sun_r - 6) as int32, th.sun_core);
+        }
+
+        //  Clouds drift at their own rates; tinted by the hour.
+        var int ci = 0;
+        while (ci < 7) {
+            let int base_x = (noise01(ci, 401) * 1360.0) as int;
+            let int base_y = 36 + (noise01(ci, 409) * 190.0) as int;
+            var int scale = 1;
+            if (noise01(ci, 419) > 0.55) { scale = 2; }
+            let double spd = 0.05 + noise01(ci, 421) * 0.10;
+            let double travel = scroll * spd + time * (2.0 + noise01(ci, 431) * 3.0);
+            var int cx = base_x - (travel as int);
+            let int span = VIEW_W + 400;
+            cx = cx % span;
+            if (cx < 0) { cx = cx + span; }
+            cx = cx - 200 + shake_x;
+            draw_cloud(target, cx, base_y + shake_y / 2, scale, th.cloud, th.cloud_alpha);
+            ci = ci + 1;
+        }
+
+        //  Far silhouettes: mesas, peaks, or sea with islands.
+        if (th.has_sea) {
+            //  Sea plane with a soft vertical gradient.
+            var int wy = SEA_Y - 2;
+            while (wy < VIEW_H) {
+                let double wt = ((wy - (SEA_Y - 2)) as double) / ((VIEW_H - (SEA_Y - 2)) as double);
+                var uint32 wc = th.sea_body;
+                if (wt < 0.16) {
+                    wc = palette.mix(th.sea_lit, th.sea_body, ((wt / 0.16) * 255.0) as int);
+                } else {
+                    wc = palette.mix(th.sea_body, th.sea_shade, (((wt - 0.16) / 0.84) * 255.0) as int);
+                }
+                (*target).fill_rect(0 as int32, wy as int32, VIEW_W as int32, 1 as int32, wc);
+                wy = wy + 1;
+            }
+            paint_layer(target, &self.far_ridge, terrain, scroll * 0.12, shake_x, shake_y,
+                th.ridge_body, th.ridge_lit, th.ridge_shade, false, 0 as uint32, 0, SEA_Y + 5 + shake_y);
+            //  Sun glints skipping over the water.
+            var int gi = 0;
+            while (gi < 34) {
+                let double gx0 = noise01(gi, 501) * 1240.0;
+                let int gy = 308 + (noise01(gi, 503) * 52.0) as int;
+                let double drift = scroll * 0.35 + time * (5.0 + (gi % 4) as double * 2.5);
+                var int gx = (gx0 - drift) as int;
+                gx = gx % 1040;
+                if (gx < 0) { gx = gx + 1040; }
+                gx = gx - 40;
+                let int gl = 6 + (noise01(gi, 505) * 16.0) as int;
+                let double tw = math.sin(time * 2.3 + (gi as double) * 1.7) * 0.5 + 0.5;
+                let int ga = 30 + (tw * 120.0) as int;
+                (*target).fill_rect_alpha(gx as int32, (gy + shake_y / 2) as int32, gl as int32, 1 as int32,
+                    palette.with_alpha(th.sea_glint, ga));
+                gi = gi + 1;
+            }
+        } else {
+            let int ridge_cap_h = th.cap_h;
+            paint_layer(target, &self.far_ridge, terrain, scroll * 0.12, shake_x, shake_y,
+                th.ridge_body, th.ridge_lit, th.ridge_shade, false, th.cap, ridge_cap_h, VIEW_H + shake_y + 8);
+        }
+
+        //  Haze band that softens the horizon.
+        (*target).fill_rect_alpha(shake_x as int32, 284 as int32, VIEW_W as int32, 58 as int32,
+            palette.with_alpha(th.haze, 20));
+
+        //  Far dunes / foothills / sandbars.
+        var int far_cap = 0;
+        if (th.cap_h > 0) {
+            far_cap = th.cap_h / 2;
+            if (far_cap < 1) { far_cap = 1; }
+        }
+        paint_layer(target, &self.far_dunes, terrain, scroll * 0.30, shake_x, shake_y,
+            th.far_body, th.far_lit, th.far_shade, false, th.cap, far_cap, VIEW_H + shake_y + 8);
+
+        //  Mid layer.
+        var int mid_cap = th.cap_h * 3 / 8;
+        if (terrain == TERRAIN_HIGHLANDS && th.cap_h > 0) { mid_cap = 3; }
+        paint_layer(target, &self.mid_dunes, terrain, scroll * 0.62, shake_x, shake_y,
+            th.mid_body, th.mid_lit, th.mid_shade, false, th.cap, mid_cap, VIEW_H + shake_y + 8);
+
+        //  Scrub, rocks and trees riding the near ground.
+        var int di = 0;
+        while (di < 46) {
+            let int base = di * 91 + 37 + ((terrain * 53) % 61);
+            var int sx = base - (scroll as int);
+            sx = sx % TABLE_LEN;
+            if (sx < 0) { sx = sx + TABLE_LEN; }
+            if (sx > -24 && sx < VIEW_W + 24) {
+                let int gy = self.ground_y(terrain, sx + (scroll as int)) + shake_y;
+                let int kind = (noise01(di, 60 + terrain) * 5.0) as int;
+                draw_deco(target, terrain, season, kind, sx + shake_x, gy,
+                    th.deco_a, th.deco_b, th.deco_c, th.rock_lit, th.rock_body, th.rock_shade, th.cap, di);
+            }
+            di = di + 1;
+        }
+
+        //  Near layer, the darkest band.
+        paint_layer(target, &self.near_dunes, terrain, scroll, shake_x, shake_y,
+            th.near_body, th.near_lit, th.near_shade, true, 0 as uint32, 0, VIEW_H + shake_y + 8);
+
+        //  Weather in front of everything: petals, dust, leaves or snow.
+        draw_weather(target, season, tod, time, scroll, th.weather, th.weather_b);
+    }
+}
+
+int function table_at(borrow ptr list.List<int> table, int terrain, int world_x) {
+    var int idx = world_x % TABLE_LEN;
+    if (idx < 0) { idx = idx + TABLE_LEN; }
+    return list.list_get<int>(table, terrain * TABLE_LEN + idx);
+}
+
+void function paint_layer(
+    borrow mut ptr canvas.Canvas target,
+    borrow mut ptr list.List<int> table,
+    int terrain,
+    double scroll,
+    int shake_x,
+    int shake_y,
+    uint32 body,
+    uint32 lit,
+    uint32 shade,
+    bool speckle,
+    uint32 cap,
+    int cap_h,
+    int bottom
+) {
+    let int w = (*target).width() as int;
+    var int x = 0;
+    while (x < w) {
+        let int world = (x as int) + (scroll as int);
+        let int h = table_at(table, terrain, world) + shake_y;
+        let int h2 = table_at(table, terrain, world + 10) + shake_y;
+        let int h0 = table_at(table, terrain, world - 10) + shake_y;
+        let int slope = h2 - h0;
+        var uint32 fill = body;
+        if (slope > 11) {
+            fill = shade;
+        } else if (slope < -11) {
+            fill = lit;
+        }
+        (*target).fill_span((x + shake_x) as int32, h as int32, bottom as int32, fill);
+        (*target).fill_span((x + shake_x) as int32, h as int32, (h + 2) as int32, lit);
+        if (cap_h > 0) {
+            (*target).fill_span((x + shake_x) as int32, (h + 2) as int32, (h + 2 + cap_h) as int32, cap);
+            (*target).fill_span((x + shake_x) as int32, (h + 2 + cap_h) as int32, (h + 3 + cap_h) as int32, lit);
+        }
+        if (speckle) {
+            if ((x + h) % 17 == 0) {
+                (*target).fill_span((x + shake_x) as int32, (h + 12) as int32, (h + 14) as int32, shade);
+            }
+            if ((x * 3 + h) % 29 == 0) {
+                (*target).fill_span((x + shake_x) as int32, (h + 21) as int32, (h + 22) as int32, shade);
+            }
+            if ((x * 7 + h) % 53 == 0) {
+                (*target).fill_span((x + shake_x) as int32, (h + 6) as int32, (h + 7) as int32, lit);
+            }
+        }
+        x = x + 1;
+    }
+}
+
+void function draw_cloud(
+    borrow mut ptr canvas.Canvas target,
+    int cx, int cy, int scale, uint32 color, int alpha
+) {
+    let uint32 c = palette.with_alpha(color, alpha);
+    let int rx = 46 * scale;
+    let int ry = 13 * scale;
+    (*target).draw_ellipse_alpha(cx as int32, cy as int32, rx as int32, ry as int32, c);
+    (*target).draw_ellipse_alpha((cx - rx / 2) as int32, (cy + ry / 3) as int32, (rx * 3 / 4) as int32, (ry * 4 / 5) as int32, c);
+    (*target).draw_ellipse_alpha((cx + rx / 2) as int32, (cy + ry / 4) as int32, (rx * 2 / 3) as int32, (ry * 3 / 4) as int32, c);
+    (*target).draw_ellipse_alpha((cx - rx / 5) as int32, (cy - ry * 2 / 3) as int32, (rx / 2) as int32, (ry * 3 / 4) as int32, c);
+}
+
+void function draw_deco(
+    borrow mut ptr canvas.Canvas target,
+    int terrain, int season, int kind,
+    int x, int gy,
+    uint32 deco_a, uint32 deco_b, uint32 deco_c,
+    uint32 rock_lit, uint32 rock_body, uint32 rock_shade,
+    uint32 cap, int di
+) {
+    if (kind == 1) {
+        //  Rock: shadow slab, lit crown.
+        (*target).fill_rect((x - 5) as int32, (gy - 4) as int32, 11 as int32, 4 as int32, rock_shade);
+        (*target).fill_rect((x - 4) as int32, (gy - 7) as int32, 8 as int32, 4 as int32, rock_body);
+        (*target).fill_rect((x - 2) as int32, (gy - 8) as int32, 4 as int32, 2 as int32, rock_lit);
+        if (cap_hint(cap) > 0 && season == SEASON_WINTER) {
+            (*target).fill_rect((x - 3) as int32, (gy - 8) as int32, 6 as int32, 1 as int32, cap);
+        }
+    } else if (kind == 2) {
+        if (terrain == TERRAIN_HIGHLANDS) {
+            //  Pine tree: trunk and four tapering tiers.
+            (*target).fill_rect((x - 1) as int32, (gy - 9) as int32, 3 as int32, 9 as int32, deco_b);
+            (*target).fill_rect((x - 9) as int32, (gy - 11) as int32, 19 as int32, 4 as int32, deco_a);
+            (*target).fill_rect((x - 7) as int32, (gy - 15) as int32, 15 as int32, 4 as int32, deco_a);
+            (*target).fill_rect((x - 5) as int32, (gy - 19) as int32, 11 as int32, 4 as int32, deco_a);
+            (*target).fill_rect((x - 2) as int32, (gy - 23) as int32, 5 as int32, 4 as int32, deco_a);
+            (*target).fill_rect((x - 8) as int32, (gy - 11) as int32, 5 as int32, 1 as int32, deco_c);
+            (*target).fill_rect((x - 6) as int32, (gy - 15) as int32, 4 as int32, 1 as int32, deco_c);
+            (*target).fill_rect((x - 3) as int32, (gy - 19) as int32, 3 as int32, 1 as int32, deco_c);
+            if (season == SEASON_WINTER) {
+                (*target).fill_rect((x - 2) as int32, (gy - 24) as int32, 5 as int32, 2 as int32, cap);
+                (*target).fill_rect((x - 5) as int32, (gy - 20) as int32, 11 as int32, 1 as int32, cap);
+                (*target).fill_rect((x - 7) as int32, (gy - 16) as int32, 6 as int32, 1 as int32, cap);
+            }
+        } else if (terrain == TERRAIN_DUNES) {
+            //  Saguaro cactus with two arms.
+            (*target).fill_rect((x - 2) as int32, (gy - 17) as int32, 4 as int32, 17 as int32, deco_a);
+            (*target).fill_rect((x - 2) as int32, (gy - 11) as int32, 1 as int32, 9 as int32, deco_b);
+            (*target).fill_rect((x - 7) as int32, (gy - 12) as int32, 5 as int32, 3 as int32, deco_a);
+            (*target).fill_rect((x - 7) as int32, (gy - 16) as int32, 3 as int32, 5 as int32, deco_a);
+            (*target).fill_rect((x + 2) as int32, (gy - 10) as int32, 6 as int32, 3 as int32, deco_a);
+            (*target).fill_rect((x + 5) as int32, (gy - 14) as int32, 3 as int32, 5 as int32, deco_a);
+            if (season == SEASON_WINTER) {
+                (*target).fill_rect((x - 2) as int32, (gy - 18) as int32, 4 as int32, 1 as int32, deco_c);
+                (*target).fill_rect((x - 7) as int32, (gy - 17) as int32, 3 as int32, 1 as int32, deco_c);
+            }
+        } else if (terrain == TERRAIN_COAST) {
+            //  Reed cluster.
+            (*target).fill_rect(x as int32, (gy - 11) as int32, 1 as int32, 11 as int32, deco_a);
+            (*target).fill_rect((x + 2) as int32, (gy - 14) as int32, 1 as int32, 14 as int32, deco_b);
+            (*target).fill_rect((x + 4) as int32, (gy - 9) as int32, 1 as int32, 9 as int32, deco_a);
+            (*target).fill_rect((x - 2) as int32, (gy - 8) as int32, 1 as int32, 8 as int32, deco_b);
+            (*target).fill_rect((x + 1) as int32, (gy - 12) as int32, 3 as int32, 2 as int32, deco_c);
+            (*target).fill_rect((x + 3) as int32, (gy - 15) as int32, 3 as int32, 2 as int32, deco_c);
+        } else {
+            //  Canyon scrub: dry forked branches.
+            (*target).fill_rect((x - 1) as int32, (gy - 10) as int32, 2 as int32, 10 as int32, deco_b);
+            (*target).fill_rect((x - 6) as int32, (gy - 9) as int32, 5 as int32, 2 as int32, deco_a);
+            (*target).fill_rect((x - 6) as int32, (gy - 13) as int32, 2 as int32, 5 as int32, deco_a);
+            (*target).fill_rect((x + 1) as int32, (gy - 11) as int32, 6 as int32, 2 as int32, deco_a);
+            (*target).fill_rect((x + 5) as int32, (gy - 16) as int32, 2 as int32, 6 as int32, deco_a);
+            (*target).set_pixel((x + 5) as int32, (gy - 17) as int32, deco_c);
+            (*target).set_pixel((x - 6) as int32, (gy - 14) as int32, deco_c);
+            if (season == SEASON_WINTER) {
+                (*target).fill_rect((x - 6) as int32, (gy - 14) as int32, 2 as int32, 1 as int32, cap);
+                (*target).fill_rect((x + 4) as int32, (gy - 17) as int32, 3 as int32, 1 as int32, cap);
+            }
+        }
+    } else if (kind == 3) {
+        //  Pebble or driftwood.
+        (*target).fill_rect((x - 4) as int32, (gy - 2) as int32, 9 as int32, 2 as int32, rock_shade);
+        (*target).fill_rect((x - 2) as int32, (gy - 4) as int32, 5 as int32, 2 as int32, rock_body);
+        (*target).fill_rect((x - 1) as int32, (gy - 5) as int32, 2 as int32, 1 as int32, rock_lit);
+    } else if (kind == 4 && season == SEASON_SPRING) {
+        //  Flowering bush.
+        (*target).fill_rect((x - 5) as int32, (gy - 5) as int32, 11 as int32, 5 as int32, deco_a);
+        (*target).fill_rect((x - 3) as int32, (gy - 8) as int32, 7 as int32, 4 as int32, deco_b);
+        (*target).fill_rect((x - 2) as int32, (gy - 9) as int32, 2 as int32, 2 as int32, deco_c);
+        (*target).fill_rect((x + 2) as int32, (gy - 7) as int32, 2 as int32, 2 as int32, deco_c);
+        (*target).set_pixel((x - 4) as int32, (gy - 6) as int32, deco_c);
+    } else {
+        //  Grass tuft.
+        (*target).fill_rect(x as int32, (gy - 7) as int32, 1 as int32, 7 as int32, deco_b);
+        (*target).fill_rect((x + 2) as int32, (gy - 9) as int32, 1 as int32, 9 as int32, deco_a);
+        (*target).fill_rect((x + 4) as int32, (gy - 6) as int32, 1 as int32, 6 as int32, deco_b);
+        (*target).fill_rect((x - 2) as int32, (gy - 5) as int32, 1 as int32, 5 as int32, deco_a);
+        if (season == SEASON_SPRING) {
+            (*target).set_pixel((x + 2) as int32, (gy - 10) as int32, deco_c);
+            (*target).set_pixel((x + 3) as int32, (gy - 9) as int32, deco_c);
+        } else if (season == SEASON_AUTUMN) {
+            (*target).set_pixel((x + 4) as int32, (gy - 7) as int32, deco_c);
+            (*target).set_pixel((x + 1) as int32, (gy - 9) as int32, deco_c);
+        } else if (season == SEASON_WINTER) {
+            (*target).fill_rect((x + 1) as int32, (gy - 10) as int32, 2 as int32, 2 as int32, deco_c);
+            (*target).fill_rect((x - 2) as int32, (gy - 6) as int32, 2 as int32, 1 as int32, deco_c);
+        }
+    }
+}
+
+//  Snow hint: deco cap is only used in winter; keep the helper tiny.
+int function cap_hint(uint32 cap) {
+    if (cap == (0 as uint32)) { return 0; }
+    return 1;
+}
+
+void function draw_weather(
+    borrow mut ptr canvas.Canvas target,
+    int season, int tod,
+    double time, double scroll,
+    uint32 weather, uint32 weather_b
+) {
+    var int count = 24;
+    if (season == SEASON_WINTER) { count = 54; }
+    if (season == SEASON_SUMMER) { count = 20; }
+    var int i = 0;
+    while (i < count) {
+        let double bx = noise01(i, 701 + season) * 1160.0;
+        let double by = noise01(i, 709 + season) * 470.0;
+        let double sp = 14.0 + noise01(i, 719 + season) * 26.0;
+        var double fall = 0.0;
+        if (season == SEASON_AUTUMN) { fall = 26.0 + noise01(i, 727) * 26.0; }
+        if (season == SEASON_WINTER) { fall = 30.0 + noise01(i, 727) * 34.0; }
+        if (season == SEASON_SPRING) { fall = 12.0 + noise01(i, 727) * 16.0; }
+        let double travel = scroll * 0.22 + time * sp;
+        var int x = (bx - travel) as int;
+        x = x % 1120;
+        if (x < 0) { x = x + 1120; }
+        x = x - 80;
+        let double sway = math.sin(time * 1.3 + (i as double) * 0.9) * (12.0 + (season as double) * 3.0);
+        var int y = ((by + time * fall + sway) as int) % 470;
+        if (y < 0) { y = y + 470; }
+        let double pulse = 0.55 + 0.45 * math.sin(time * 2.1 + (i as double) * 1.4);
+        if (season == SEASON_SPRING) {
+            //  Petals: a two pixel pair, tumbling.
+            let int a = 150 + (pulse * 90.0) as int;
+            (*target).fill_rect(x as int32, y as int32, 2 as int32, 2 as int32, palette.with_alpha(weather, a));
+            if ((i % 3) == 0) {
+                (*target).set_pixel((x + 2) as int32, (y + 1) as int32, palette.with_alpha(weather_b, a));
+            }
+        } else if (season == SEASON_SUMMER) {
+            //  Warm dust motes, fireflies at night.
+            let int a = (40.0 + pulse * 110.0) as int;
+            var int s = 1;
+            if (i % 5 == 0) { s = 2; }
+            (*target).fill_rect(x as int32, y as int32, s as int32, s as int32, palette.with_alpha(weather, a));
+            if (tod == TOD_NIGHT && (i % 4) == 0) {
+                (*target).set_pixel((x - 1) as int32, y as int32, palette.with_alpha(weather, a / 2));
+                (*target).set_pixel((x + 1) as int32, (y + 1) as int32, palette.with_alpha(weather, a / 2));
+            }
+        } else if (season == SEASON_AUTUMN) {
+            //  Leaves: a three pixel blade with a darker rib.
+            let int a = 165 + (pulse * 70.0) as int;
+            (*target).fill_rect(x as int32, y as int32, 3 as int32, 2 as int32, palette.with_alpha(weather, a));
+            (*target).set_pixel((x + 1) as int32, (y + 1) as int32, palette.with_alpha(weather_b, a));
+            if ((i % 4) == 0) {
+                (*target).set_pixel((x - 1) as int32, (y + 1) as int32, palette.with_alpha(weather, a));
+            }
+        } else {
+            //  Snowflakes, some large and soft.
+            let int a = 150 + (pulse * 85.0) as int;
+            if ((i % 6) == 0) {
+                (*target).fill_rect(x as int32, y as int32, 3 as int32, 3 as int32, palette.with_alpha(weather_b, a / 2));
+                (*target).fill_rect((x + 1) as int32, (y + 1) as int32, 1 as int32, 1 as int32, palette.with_alpha(weather, a));
+            } else {
+                (*target).fill_rect(x as int32, y as int32, 2 as int32, 2 as int32, palette.with_alpha(weather, a));
+            }
+        }
+        i = i + 1;
+    }
 }

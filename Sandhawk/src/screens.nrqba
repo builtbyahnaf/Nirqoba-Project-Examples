@@ -520,8 +520,12 @@ public class Screens {
         }
     }
 
-    private void function paint_backdrop(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
-        scenery.draw(screen, self.title_scroll, self.title_time, 0, 0);
+    private void function paint_backdrop(
+        borrow mut ptr canvas.Canvas screen,
+        borrow ptr gfx.Scenery scenery,
+        int terrain, int season, int tod
+    ) {
+        scenery.draw(screen, self.title_scroll, self.title_time, 0, 0, terrain, season, tod);
         // Close the composition with a dark ground band under the dunes.
         var int y = 470;
         while (y < 600) {
@@ -535,7 +539,15 @@ public class Screens {
     }
 
     private void function render_title(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
-        self.paint_backdrop(screen, scenery);
+        //  Showcase: the backdrop tours the five sector themes.
+        let int show = ((self.title_time / 7.0) as int) % 5;
+        let int show_terrain = gfx.terrain_for_level(show);
+        let int show_season = gfx.season_for_level(show);
+        let int show_tod = gfx.tod_for_level(show);
+        self.paint_backdrop(screen, scenery, show_terrain, show_season, show_tod);
+        font.draw_text_right(screen, 912, 44, 1, palette.PAPER_DIM, game.sector_name(show));
+        font.draw_text_right(screen, 912, 58, 1, palette.mix(palette.PAPER_DIM, palette.BRASS, 90),
+            gfx.theme_line(show_terrain, show_season, show_tod));
 
         // Distant escort flight for a little life.
         let int escort_x = 120 + (((self.title_time * 16.0) as int) % 700);
@@ -697,7 +709,7 @@ public class Screens {
     }
 
     private void function render_hangar(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
-        self.paint_backdrop(screen, scenery);
+        self.paint_backdrop(screen, scenery, gfx.terrain_for_level(0), gfx.season_for_level(0), gfx.tod_for_level(0));
         (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(150, 22, 18, 15));
 
         font.draw_text_shadow(screen, 48, 34, 4, palette.CREAM, palette.PANEL_DARK, "HANGAR");
@@ -813,7 +825,7 @@ public class Screens {
     }
 
     private void function render_records(borrow mut ptr canvas.Canvas screen, borrow ptr gfx.Scenery scenery) {
-        self.paint_backdrop(screen, scenery);
+        self.paint_backdrop(screen, scenery, gfx.terrain_for_level(0), gfx.season_for_level(0), gfx.tod_for_level(0));
         (*screen).fill_rect_alpha(0 as int32, 0 as int32, 960 as int32, 600 as int32, palette.argb(158, 22, 18, 15));
 
         font.draw_text_shadow(screen, 48, 34, 4, palette.CREAM, palette.PANEL_DARK, "RECORDS");

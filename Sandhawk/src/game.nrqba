@@ -146,6 +146,17 @@ public int function level_for_wave(int wave) {
     return (wave + 3) / 4;
 }
 
+//  Five sectors, each with its own terrain, season and time of day.
+public string function sector_name(int level_index) {
+    var int idx = level_index % 5;
+    if (idx < 0) { idx = idx + 5; }
+    if (idx == 0) { return "DUNE SEA"; }
+    if (idx == 1) { return "CANYON RUN"; }
+    if (idx == 2) { return "SALT FLATS"; }
+    if (idx == 3) { return "FROST PEAKS"; }
+    return "EMBER WASTE";
+}
+
 double function clampd(double v, double lo, double hi) {
     if (v < lo) { return lo; }
     if (v > hi) { return hi; }
@@ -697,23 +708,24 @@ public class Game {
     }
 
     public string function level_name() {
-        let int idx = self.level_index();
-        if (idx == 0) { return "DUNE SEA"; }
-        if (idx == 1) { return "CANYON RUN"; }
-        if (idx == 2) { return "SALT FLATS"; }
-        if (idx == 3) { return "RED MESA"; }
-        return "NIGHT PATROL";
+        return sector_name(self.level_index());
     }
 
-    //  A light wash over the play field, so each sector reads at a glance:
-    //  dust, canyon amber, salt glare, mesa red, then blue night.
-    public uint32 function level_tint() {
-        let int idx = self.level_index();
-        if (idx == 0) { return palette.argb(18, 226, 168, 104); }
-        if (idx == 1) { return palette.argb(26, 206, 124, 74); }
-        if (idx == 2) { return palette.argb(30, 240, 224, 190); }
-        if (idx == 3) { return palette.argb(34, 172, 78, 58); }
-        return palette.argb(86, 20, 28, 46);
+    //  Current sector theme: terrain, season and time of day.
+    public function theme_terrain() -> int {
+        return gfx.terrain_for_level(self.level_index());
+    }
+
+    public function theme_season() -> int {
+        return gfx.season_for_level(self.level_index());
+    }
+
+    public function theme_tod() -> int {
+        return gfx.tod_for_level(self.level_index());
+    }
+
+    public function theme_line() -> string_owned {
+        return gfx.theme_line(self.theme_terrain(), self.theme_season(), self.theme_tod());
     }
 
     private int function rand_range(int lo, int hi) {
@@ -990,7 +1002,7 @@ public class Game {
             if (e.kind == KIND_FLAK) {
                 e.x = e.x + e.vx * dt;
                 let int world = (e.x + self.scroll) as int;
-                e.y = (scenery.ground_y(world) as double) - 14.0;
+                e.y = (scenery.ground_y(gfx.terrain_for_level(self.level_index()), world) as double) - 14.0;
                 e.base_y = e.y;
             } else {
                 e.x = e.x + e.vx * dt;
@@ -1233,7 +1245,7 @@ public class Game {
             }
             if (!spent && s.kind == 1) {
                 let int world = (s.x + self.scroll) as int;
-                let int ground = scenery.ground_y(world);
+                let int ground = scenery.ground_y(gfx.terrain_for_level(self.level_index()), world);
                 if (s.y >= (ground as double) - 10.0) {
                     spent = true;
                     self.shell_burst(s.x, (ground as double) - 12.0, 46.0);
@@ -2110,7 +2122,7 @@ public class Game {
 
         // shadow under the player, on the near dune
         let int world_px = (self.px as int) + (self.scroll as int);
-        let int ground = scenery.ground_y(world_px) + sy;
+        let int ground = scenery.ground_y(self.theme_terrain(), world_px) + sy;
         (*screen).blit_alpha(&self.shadow_sprite, (self.px as int) - 60 + sx, ground - 8);
 
         // enemies
@@ -2146,7 +2158,7 @@ public class Game {
         // boss
         if (self.boss_active) {
             let int bw = (self.boss_x as int) + (self.scroll as int);
-            let int bg = scenery.ground_y(bw) + sy;
+            let int bg = scenery.ground_y(self.theme_terrain(), bw) + sy;
             (*screen).draw_ellipse(((self.boss_x as int) + sx) as int32, (bg - 10) as int32, 130 as int32, 22 as int32,
                 palette.argb(40, 42, 28, 18));
             self.draw_boss(screen, sx, sy);
@@ -2445,6 +2457,7 @@ public class Game {
         font.draw_text(screen, bx0, 166, 4, ink, "LEVEL");
         font.draw_int_padded(screen, bx0 + ww + 18, 166, 4, ink, self.level, 2);
         font.draw_text_centered(screen, 480, 212, 1, dim, self.level_name());
+        font.draw_text_centered(screen, 480, 225, 1, dim, self.theme_line());
     }
 
     private void function draw_banner(borrow mut ptr canvas.Canvas screen) {
@@ -2501,6 +2514,7 @@ public class Game {
         var string sub = "SECTOR ";
         font.draw_text(screen, x0 + 76, y0 + 58, 1, palette.PAPER_DIM, sub);
         font.draw_text(screen, x0 + 118, y0 + 58, 1, palette.PAPER_DIM, self.level_name());
+        font.draw_text_right(screen, x0 + w - 34, y0 + 58, 1, palette.mix(palette.PAPER_DIM, palette.BRASS, 80), self.theme_line());
         (*screen).fill_rect((x0 + 24) as int32, (y0 + 74) as int32, (w - 48) as int32, 1 as int32, palette.BRASS_DARK);
         let int row_y0 = y0 + 86;
         let int row_x = x0 + 34;
@@ -2559,9 +2573,8 @@ public class Game {
             sx = (math.sin(phase) * self.shake_mag) as int;
             sy = (math.cos(phase * 1.3) * self.shake_mag * 0.7) as int;
         }
-        scenery.draw(screen, self.scroll, self.time, sx, sy);
+        scenery.draw(screen, self.scroll, self.time, sx, sy, self.theme_terrain(), self.theme_season(), self.theme_tod());
         self.draw_world(screen, scenery, sx, sy);
-        (*screen).fill_rect_alpha(0 as int32, 0 as int32, VIEW_W as int32, VIEW_H as int32, self.level_tint());
         self.draw_hud(screen, fps);
         self.draw_banner(screen);
         self.draw_stage_clear(screen);

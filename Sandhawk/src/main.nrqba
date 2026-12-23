@@ -508,6 +508,29 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
     hd_shot.post_fx_hd();
     hd_shot.save_bmp("build/shot_game_hd.bmp");
 
+    //  Sector theme previews: each sector shows its own terrain, season and hour.
+    var int si = 0;
+    while (si < 5) {
+        var game.Game sector = game.Game.create((77 + si) as uint64);
+        sector.start_run();
+        sector.wave = si * 4 + 2;
+        sector.level = si + 1;
+        var int sf = 0;
+        while (sf < 170) {
+            let bool s_up = (sf % 60) < 18;
+            let bool s_down = ((sf % 60) >= 30) && ((sf % 60) < 46);
+            sector.update(0.016, s_up, s_down, false, false, true, false, false, scenery);
+            sf = sf + 1;
+        }
+        sector.render(&shot, scenery, 60);
+        if (si == 0) { shot.save_bmp("build/shot_sector1.bmp"); }
+        else if (si == 1) { shot.save_bmp("build/shot_sector2.bmp"); }
+        else if (si == 2) { shot.save_bmp("build/shot_sector3.bmp"); }
+        else if (si == 3) { shot.save_bmp("build/shot_sector4.bmp"); }
+        else { shot.save_bmp("build/shot_sector5.bmp"); }
+        si = si + 1;
+    }
+
     app.state = screens.SCREEN_PAUSED;
     app.pause_index = 0;
     app.render(&shot, 60, scenery);
