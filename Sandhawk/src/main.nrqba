@@ -426,6 +426,29 @@ int function run_selftest() {
         }
     }
 
+    //  HD pipeline: edge-aware 2x upscale keeps the two halves apart, the post
+    //  pass keeps the frame opaque, and the master has the right size.
+    var canvas.Canvas small_src = canvas.Canvas.create(32 as int32, 20 as int32);
+    small_src.clear(palette.rgb(20, 30, 60));
+    small_src.fill_rect(0 as int32, 0 as int32, 16 as int32, 20 as int32, palette.rgb(250, 244, 230));
+    var canvas.Canvas small_master = canvas.Canvas.create(64 as int32, 40 as int32);
+    small_src.upscale_hq_into(&small_master);
+    small_master.post_fx_hd();
+    if (small_master.width() != (64 as int32) || small_master.height() != (40 as int32)) {
+        print("hd: master size is wrong");
+        failures = failures + 1;
+    }
+    let uint32 hd_light = small_master.get_pixel(6 as int32, 10 as int32);
+    let uint32 hd_dark = small_master.get_pixel(56 as int32, 10 as int32);
+    if (hd_light == hd_dark) {
+        print("hd: upscale lost the light and dark halves");
+        failures = failures + 1;
+    }
+    if (((hd_light >> (24 as uint32)) & (255 as uint32)) != (255 as uint32)) {
+        print("hd: master pixel is not opaque");
+        failures = failures + 1;
+    }
+
     // BMP writer.
     var canvas.Canvas tile = canvas.Canvas.create(16 as int32, 16 as int32);
     tile.clear(palette.UMBER);
@@ -479,6 +502,12 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
     app.render(&shot, 60, scenery);
     shot.save_bmp("build/shot_game.bmp");
 
+    // HD master of the same frame, through the shipping upscale and post pass.
+    var canvas.Canvas hd_shot = canvas.Canvas.create(1920 as int32, 1200 as int32);
+    shot.upscale_hq_into(&hd_shot);
+    hd_shot.post_fx_hd();
+    hd_shot.save_bmp("build/shot_game_hd.bmp");
+
     app.state = screens.SCREEN_PAUSED;
     app.pause_index = 0;
     app.render(&shot, 60, scenery);
@@ -506,6 +535,7 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
 
 int function run_bench(borrow mut ptr screens.Screens app, borrow ptr gfx.Scenery scenery) {
     var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
+    var canvas.Canvas hd = canvas.Canvas.create(1920 as int32, 1200 as int32);
     var screens.Input idle = screens.input_idle();
     idle.fire = true;
     app.state = screens.SCREEN_FLYING;
@@ -520,6 +550,8 @@ int function run_bench(borrow mut ptr screens.Screens app, borrow ptr gfx.Scener
     while (i < frames) {
         app.update(0.016, idle, scenery);
         app.render(&screen, 60, scenery);
+        screen.upscale_hq_into(&hd);
+        hd.post_fx_hd();
         i = i + 1;
     }
     let double elapsed = timer.elapsed_seconds();
@@ -590,6 +622,7 @@ int function main() {
     user32.ShowWindow(window.handle(), SW_MAXIMIZE);
 
     var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
+    var canvas.Canvas hd = canvas.Canvas.create(1920 as int32, 1200 as int32);
     var time.Timer timer = time.Timer.create();
 
     var bool prev_up = false;
@@ -675,7 +708,9 @@ int function main() {
         }
 
         app.render(&screen, fps, &scenery);
-        screen.present_scaled(window.handle());
+        screen.upscale_hq_into(&hd);
+        hd.post_fx_hd();
+        screen.present_hd(&hd, window.handle());
     }
 
     audio.stop_sound();

@@ -613,6 +613,319 @@ public class Canvas {
         return lines;
     }
 
+    //  Highest quality upscale: edge-aware 2x remaster (Scale2x style) of the
+    //  whole logical frame into a preallocated destination canvas.
+    public function upscale_hq_into(borrow mut ptr Canvas dst) -> void {
+        let int sw = self.w as int;
+        let int sh = self.h as int;
+        if ((*dst).w != self.w * (2 as int32) || (*dst).h != self.h * (2 as int32)) { return; }
+        let int dw = (*dst).w as int;
+        var int y = 0;
+        while (y < sh) {
+            let int row_c = y * sw;
+            var int y_up = y - 1;
+            if (y_up < 0) { y_up = 0; }
+            var int y_dn = y + 1;
+            if (y_dn >= sh) { y_dn = sh - 1; }
+            let int row_u = y_up * sw;
+            let int row_d = y_dn * sw;
+            let int dst_top = (y * 2) * dw;
+            let int dst_bot = (y * 2 + 1) * dw;
+            var int x = 0;
+            while (x < sw) {
+                var int x_l = x - 1;
+                if (x_l < 0) { x_l = 0; }
+                var int x_r = x + 1;
+                if (x_r >= sw) { x_r = sw - 1; }
+                let uint32 p = self.pixels[row_c + x];
+                let uint32 a = self.pixels[row_u + x];
+                let uint32 b = self.pixels[row_c + x_r];
+                let uint32 c = self.pixels[row_c + x_l];
+                let uint32 d = self.pixels[row_d + x];
+                var uint32 p1 = p;
+                var uint32 p2 = p;
+                var uint32 p3 = p;
+                var uint32 p4 = p;
+                if (!(a == p && b == p && c == p && d == p)) {
+                    if (c == a && c != d && a != b) { p1 = a; }
+                    if (a == b && a != c && b != d) { p2 = b; }
+                    if (d == c && d != a && c != b) { p3 = c; }
+                    if (b == d && b != a && d != c) { p4 = d; }
+                }
+                let int dx = x * 2;
+                (*dst).pixels[dst_top + dx] = p1;
+                (*dst).pixels[dst_top + dx + 1] = p2;
+                (*dst).pixels[dst_bot + dx] = p3;
+                (*dst).pixels[dst_bot + dx + 1] = p4;
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    //  One 3x3 blur pass over the bloom grid: horizontal into tmp, vertical
+    //  back into buf.
+    private function blur_glow(
+        borrow mut ptr list.List<uint32> buf,
+        borrow mut ptr list.List<uint32> tmp,
+        int gw, int gh
+    ) -> void {
+        var int x = 0;
+        var int y = 0;
+        while (y < gh) {
+            let int row = y * gw;
+            x = 0;
+            while (x < gw) {
+                var int xl = x - 1;
+                if (xl < 0) { xl = 0; }
+                var int xr = x + 1;
+                if (xr >= gw) { xr = gw - 1; }
+                let uint32 c0 = list.list_get<uint32>(buf, row + xl);
+                let uint32 c1 = list.list_get<uint32>(buf, row + x);
+                let uint32 c2 = list.list_get<uint32>(buf, row + xr);
+                let int r = (glow_r(c0) + 2 * glow_r(c1) + glow_r(c2)) / 4;
+                let int g = (glow_g(c0) + 2 * glow_g(c1) + glow_g(c2)) / 4;
+                let int b = (glow_b(c0) + 2 * glow_b(c1) + glow_b(c2)) / 4;
+                list.list_set<uint32>(tmp, row + x, pack_glow(r, g, b));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        x = 0;
+        while (x < gw) {
+            var int py = 0;
+            while (py < gh) {
+                var int yu = py - 1;
+                if (yu < 0) { yu = 0; }
+                var int yd = py + 1;
+                if (yd >= gh) { yd = gh - 1; }
+                let uint32 c0 = list.list_get<uint32>(tmp, yu * gw + x);
+                let uint32 c1 = list.list_get<uint32>(tmp, py * gw + x);
+                let uint32 c2 = list.list_get<uint32>(tmp, yd * gw + x);
+                let int r = (glow_r(c0) + 2 * glow_r(c1) + glow_r(c2)) / 4;
+                let int g = (glow_g(c0) + 2 * glow_g(c1) + glow_g(c2)) / 4;
+                let int b = (glow_b(c0) + 2 * glow_b(c1) + glow_b(c2)) / 4;
+                list.list_set<uint32>(buf, py * gw + x, pack_glow(r, g, b));
+                py = py + 1;
+            }
+            x = x + 1;
+        }
+    }
+
+    //  Cinematic finish for the 2x master frame: soft bloom on white-hot
+    //  pixels (sun, muzzle flashes, explosions) plus a gentle vignette that
+    //  keeps the bottom HUD band clear.
+    public function post_fx_hd() -> void {
+        let int w = self.w as int;
+        let int h = self.h as int;
+        if (w < 32 || h < 32) { return; }
+        let int cell = 4;
+        let int gw = (w + cell - 1) / cell;
+        let int gh = (h + cell - 1) / cell;
+        let int count = gw * gh;
+        var list.List<uint32> glow = list.list_new<uint32>(count);
+        var list.List<uint32> tmp = list.list_new<uint32>(count);
+        var int i = 0;
+        while (i < count) {
+            list.list_push<uint32>(&glow, 0 as uint32);
+            list.list_push<uint32>(&tmp, 0 as uint32);
+            i = i + 1;
+        }
+        //  Gather bright energy per 4x4 cell from a 2x2 sample grid.
+        var int gy = 0;
+        while (gy < gh) {
+            var int gx = 0;
+            while (gx < gw) {
+                var int sr = 0;
+                var int sg = 0;
+                var int sb = 0;
+                var int sy = 0;
+                while (sy < 4) {
+                    let int py = (gy << 2) + sy;
+                    if (py < h) {
+                        var int sx = 0;
+                        while (sx < 4) {
+                            let int px = (gx << 2) + sx;
+                            if (px < w) {
+                                let uint32 v = self.pixels[py * w + px];
+                                let int rr = (((v >> (16 as uint32)) & (255 as uint32)) as int);
+                                let int gg = (((v >> (8 as uint32)) & (255 as uint32)) as int);
+                                let int bb = ((v & (255 as uint32)) as int);
+                                let int luma = (rr * 77 + gg * 150 + bb * 29) >> 8;
+                                if (luma >= 234) {
+                                    sr = sr + (rr - 194);
+                                    sg = sg + (gg - 194);
+                                    sb = sb + (bb - 194);
+                                }
+                            }
+                            sx = sx + 2;
+                        }
+                    }
+                    sy = sy + 2;
+                }
+                if (sr > 0 || sg > 0 || sb > 0) {
+                    list.list_set<uint32>(&glow, gy * gw + gx, pack_glow(sr / 2, sg / 2, sb / 2));
+                }
+                gx = gx + 1;
+            }
+            gy = gy + 1;
+        }
+        //  Two blur passes widen the glow into a soft halo.
+        self.blur_glow(&glow, &tmp, gw, gh);
+        self.blur_glow(&glow, &tmp, gw, gh);
+        //  Add bloom back only on cells that carry glow energy.
+        var int gy2 = 0;
+        while (gy2 < gh) {
+            var int gx2 = 0;
+            while (gx2 < gw) {
+                let uint32 gp = list.list_get<uint32>(&glow, gy2 * gw + gx2);
+                if (gp != (0 as uint32)) {
+                    let int gr = ((((gp >> (16 as uint32)) & (255 as uint32)) as int));
+                    let int gg2 = ((((gp >> (8 as uint32)) & (255 as uint32)) as int));
+                    let int gb = ((gp & (255 as uint32)) as int);
+                    var int sy2 = 0;
+                    while (sy2 < 4) {
+                        let int py2 = (gy2 << 2) + sy2;
+                        if (py2 < h) {
+                            var int sx2 = 0;
+                            while (sx2 < 4) {
+                                let int px2 = (gx2 << 2) + sx2;
+                                if (px2 < w) {
+                                    let int idx2 = py2 * w + px2;
+                                    let uint32 v = self.pixels[idx2];
+                                    var int r = ((((v >> (16 as uint32)) & (255 as uint32)) as int)) + gr;
+                                    var int g = ((((v >> (8 as uint32)) & (255 as uint32)) as int)) + gg2;
+                                    var int b = ((v & (255 as uint32)) as int) + gb;
+                                    if (r > 255) { r = 255; }
+                                    if (g > 255) { g = 255; }
+                                    if (b > 255) { b = 255; }
+                                    self.pixels[idx2] = (255 as uint32) << (24 as uint32)
+                                        | ((r as uint32) & (255 as uint32)) << (16 as uint32)
+                                        | ((g as uint32) & (255 as uint32)) << (8 as uint32)
+                                        | ((b as uint32) & (255 as uint32));
+                                }
+                                sx2 = sx2 + 1;
+                            }
+                        }
+                        sy2 = sy2 + 1;
+                    }
+                }
+                gx2 = gx2 + 1;
+            }
+            gy2 = gy2 + 1;
+        }
+        //  Vignette: gentle darkening toward the corners, with the bottom
+        //  edge (HUD) kept clear. Fixed point, 256 = no change.
+        var list.List<int> vy = list.list_new<int>(h);
+        var int y = 0;
+        while (y < h) {
+            let int ny = ((h / 2 - y) * 256) / (h / 2);
+            var int e = 0;
+            if (ny > 0) { e = (ny * ny * 34) >> 16; }
+            list.list_push<int>(&vy, e);
+            y = y + 1;
+        }
+        let int xfac = 524288 / w;
+        var int py = 0;
+        while (py < h) {
+            let int v_dark = list.list_get<int>(&vy, py);
+            let int row = py * w;
+            var int px = 0;
+            while (px < w) {
+                var int dx = px * 2 - w;
+                if (dx < 0) { dx = 0 - dx; }
+                let int nx = (dx * xfac) >> 11;
+                let int keep = 256 - v_dark - ((nx * nx * 26) >> 16);
+                if (keep < 256) {
+                    var int km = keep;
+                    if (km < 180) { km = 180; }
+                    let uint32 v = self.pixels[row + px];
+                    let int r = (((v >> (16 as uint32)) & (255 as uint32)) as int);
+                    let int g = (((v >> (8 as uint32)) & (255 as uint32)) as int);
+                    let int b = ((v & (255 as uint32)) as int);
+                    self.pixels[row + px] = (255 as uint32) << (24 as uint32)
+                        | ((((r * km) >> 8) as uint32) & (255 as uint32)) << (16 as uint32)
+                        | ((((g * km) >> 8) as uint32) & (255 as uint32)) << (8 as uint32)
+                        | ((((b * km) >> 8) as uint32) & (255 as uint32));
+                }
+                px = px + 1;
+            }
+            py = py + 1;
+        }
+    }
+
+    //  Present a 2x HD master with smooth (HALFTONE) resampling so the frame
+    //  fills the window cleanly from 720p up to 4K. Mouse mapping stays on
+    //  this logical canvas.
+    public function present_hd(borrow ptr Canvas master, types.HWND hwnd) -> int32 {
+        if (hwnd == nullptr) { return 0 as int32; }
+        var RECT rc = RECT { left: 0 as int32, top: 0 as int32, right: 0 as int32, bottom: 0 as int32 };
+        if (GetClientRect(hwnd, &rc) == (0 as types.BOOL)) { return 0 as int32; }
+        let int cw = (rc.right - rc.left) as int;
+        let int ch = (rc.bottom - rc.top) as int;
+        if (cw <= 0 || ch <= 0) { return 0 as int32; }
+        let types.HDC hdc = user32.GetDC(hwnd);
+        if (hdc == nullptr) { return 0 as int32; }
+        let int sw = self.w as int;
+        let int sh = self.h as int;
+        var int dst_w = cw;
+        var int dst_h = (cw * sh) / sw;
+        if (dst_h > ch) {
+            dst_h = ch;
+            dst_w = (ch * sw) / sh;
+        }
+        if (dst_w < 1) { dst_w = 1; }
+        if (dst_h < 1) { dst_h = 1; }
+        let int dst_x = (cw - dst_w) / 2;
+        let int dst_y = (ch - dst_h) / 2;
+        self.last_x = dst_x as int32;
+        self.last_y = dst_y as int32;
+        self.last_w = dst_w as int32;
+        self.last_h = dst_h as int32;
+        if (dst_x > 0) {
+            PatBlt(hdc, 0 as int32, 0 as int32, dst_x as int32, ch as int32, ROP_BLACKNESS);
+            PatBlt(hdc, (dst_x + dst_w) as int32, 0 as int32, (cw - dst_x - dst_w) as int32, ch as int32, ROP_BLACKNESS);
+        }
+        if (dst_y > 0) {
+            PatBlt(hdc, dst_x as int32, 0 as int32, dst_w as int32, dst_y as int32, ROP_BLACKNESS);
+            PatBlt(hdc, dst_x as int32, (dst_y + dst_h) as int32, dst_w as int32, (ch - dst_y - dst_h) as int32, ROP_BLACKNESS);
+        }
+        var types.BITMAPINFO bmi = types.BITMAPINFO {
+            bmiHeader: types.BITMAPINFOHEADER {
+                biSize: sizeof(types.BITMAPINFOHEADER) as types.DWORD,
+                biWidth: (*master).w as types.LONG,
+                biHeight: ((0 as int32) - (*master).h) as types.LONG,
+                biPlanes: 1 as types.WORD,
+                biBitCount: 32 as types.WORD,
+                biCompression: types.BI_RGB,
+                biSizeImage: 0 as types.DWORD,
+                biXPelsPerMeter: 0 as types.LONG,
+                biYPelsPerMeter: 0 as types.LONG,
+                biClrUsed: 0 as types.DWORD,
+                biClrImportant: 0 as types.DWORD
+            },
+            bmiColors: 0 as types.DWORD
+        };
+        SetStretchBltMode(hdc, types.HALFTONE);
+        let int32 lines = StretchDIBits(
+            hdc,
+            dst_x as int32,
+            dst_y as int32,
+            dst_w as int32,
+            dst_h as int32,
+            0 as int32,
+            0 as int32,
+            (*master).w,
+            (*master).h,
+            &(*master).pixels[0],
+            &bmi,
+            types.DIB_RGB_COLORS,
+            ROP_SRCCOPY as types.DWORD
+        );
+        user32.ReleaseDC(hwnd, hdc);
+        return lines;
+    }
+
     // Uncompressed 24-bit BMP writer for headless screenshots.
     public function save_bmp(string path) -> bool {
         let int w = self.w as int;
@@ -673,6 +986,33 @@ int32 function if_abs(int32 v) {
         return (0 as int32) - v;
     }
     return v;
+}
+
+//  Bloom grid helpers: packed 0xAARRGGBB colour, zero means no glow.
+uint32 function pack_glow(int r, int g, int b) {
+    if (r <= 0 && g <= 0 && b <= 0) { return 0 as uint32; }
+    var int rr = r;
+    var int gg = g;
+    var int bb = b;
+    if (rr > 255) { rr = 255; }
+    if (gg > 255) { gg = 255; }
+    if (bb > 255) { bb = 255; }
+    return (255 as uint32) << (24 as uint32)
+        | ((rr as uint32) & (255 as uint32)) << (16 as uint32)
+        | ((gg as uint32) & (255 as uint32)) << (8 as uint32)
+        | ((bb as uint32) & (255 as uint32));
+}
+
+int function glow_r(uint32 v) {
+    return (((v >> (16 as uint32)) & (255 as uint32)) as int);
+}
+
+int function glow_g(uint32 v) {
+    return (((v >> (8 as uint32)) & (255 as uint32)) as int);
+}
+
+int function glow_b(uint32 v) {
+    return ((v & (255 as uint32)) as int);
 }
 
 void function push_u16_le(borrow mut ptr list.List<uint8> buf, int v) {
