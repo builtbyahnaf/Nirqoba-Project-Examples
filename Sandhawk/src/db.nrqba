@@ -19,12 +19,13 @@ struct Run {
     int seconds;
     int combo;
     int difficulty;
+    int coins;
 }
 
 Run function parse_run(string line) {
     var Run r = Run {
         score: 0, wave: 0, kills: 0, shots: 0, hits: 0,
-        bombs: 0, seconds: 0, combo: 0, difficulty: 0
+        bombs: 0, seconds: 0, combo: 0, difficulty: 0, coins: 0
     };
     let int n = text.code_point_count(line);
     var int field = 0;
@@ -52,6 +53,7 @@ Run function parse_run(string line) {
             else if (field == 6) { r.seconds = v; }
             else if (field == 7) { r.combo = v; }
             else if (field == 8) { r.difficulty = v; }
+            else if (field == 9) { r.coins = v; }
             field = field + 1;
             value = 0;
             negative = false;
@@ -63,6 +65,47 @@ Run function parse_run(string line) {
         i = i + 1;
     }
     return r;
+}
+
+struct Upgrades {
+    int hp;
+    int heat;
+    int power;
+}
+
+//  Upgrade line format: U|hp|heat|power
+Upgrades function parse_upgrade_line(string line) {
+    var Upgrades u = Upgrades { hp: 0, heat: 0, power: 0 };
+    let int n = text.code_point_count(line);
+    var int field = 0 - 1;
+    var int value = 0;
+    var int i = 0;
+    while (i <= n) {
+        var bool sep = false;
+        var int ch = 0;
+        if (i < n) {
+            ch = text.code_point_at(line, i);
+            if (ch == 124) { sep = true; }
+        } else {
+            sep = true;
+        }
+        if (sep) {
+            if (field < 0) {
+                field = 0;
+                value = 0;
+            } else {
+                if (field == 0) { u.hp = value; }
+                else if (field == 1) { u.heat = value; }
+                else if (field == 2) { u.power = value; }
+                field = field + 1;
+                value = 0;
+            }
+        } else if (ch >= 48 && ch <= 57) {
+            value = value * 10 + (ch - 48);
+        }
+        i = i + 1;
+    }
+    return u;
 }
 
 void function sort_runs(borrow mut ptr list.List<Run> runs) {
@@ -117,6 +160,9 @@ void function push_line(borrow mut ptr list.List<uint8> buf) {
 public class ScoreBook {
     private list.List<Run> runs;
     private string path;
+    private int up_hp;
+    private int up_heat;
+    private int up_power;
 
     public static function open() -> ScoreBook {
         return ScoreBook.open_at(DB_PATH);
@@ -124,6 +170,9 @@ public class ScoreBook {
 
     public static function open_at(string location) -> ScoreBook {
         var list.List<Run> runs = list.list_new<Run>(16);
+        var int up_hp = 0;
+        var int up_heat = 0;
+        var int up_power = 0;
         if (file.exists(location)) {
             let string raw = file.read_text(location);
             var list.List<string_owned> lines = string.split(raw, "\n");
@@ -131,12 +180,23 @@ public class ScoreBook {
             let int line_count = list.list_len<string_owned>(&lines);
             while (i < line_count) {
                 let string line = string.at(&lines, i);
-                if (text.code_point_count(line) > 4) {
+                if (text.code_point_count(line) > 0 && text.code_point_at(line, 0) == 85) {
+                    let Upgrades up = parse_upgrade_line(line);
+                    up_hp = up.hp;
+                    up_heat = up.heat;
+                    up_power = up.power;
+                } else if (text.code_point_count(line) > 4) {
                     list.list_push<Run>(&runs, parse_run(line));
                 }
                 i = i + 1;
             }
         }
+        if (up_hp < 0) { up_hp = 0; }
+        if (up_hp > 3) { up_hp = 3; }
+        if (up_heat < 0) { up_heat = 0; }
+        if (up_heat > 3) { up_heat = 3; }
+        if (up_power < 0) { up_power = 0; }
+        if (up_power > 2) { up_power = 2; }
         sort_runs(&runs);
         var list.List<Run> trimmed = list.list_new<Run>(16);
         var int k = 0;
@@ -144,7 +204,10 @@ public class ScoreBook {
             list.list_push<Run>(&trimmed, list.list_get<Run>(&runs, k));
             k = k + 1;
         }
-        return ScoreBook { runs: trimmed, path: location };
+        return ScoreBook {
+            runs: trimmed, path: location,
+            up_hp: up_hp, up_heat: up_heat, up_power: up_power
+        };
     }
 
     public function count() -> int {
@@ -164,6 +227,101 @@ public class ScoreBook {
     public function seconds_at(int i) -> int { return list.list_get<Run>(&self.runs, i).seconds; }
     public function combo_at(int i) -> int { return list.list_get<Run>(&self.runs, i).combo; }
     public function difficulty_at(int i) -> int { return list.list_get<Run>(&self.runs, i).difficulty; }
+    public function coins_at(int i) -> int { return list.list_get<Run>(&self.runs, i).coins; }
+
+    //  Every fourth wave is a dreadnought, so the level a run reached can be
+    //  read straight back out of the wave it died on.
+    public function level_at(int i) -> int {
+        let int w = list.list_get<Run>(&self.runs, i).wave;
+        if (w < 1) { return 0; }
+        return (w + 3) / 4;
+    }
+
+    public function total_coins() -> int {
+        var int total = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            total = total + list.list_get<Run>(&self.runs, i).coins;
+            i = i + 1;
+        }
+        return total;
+    }
+
+    // ------------------------------------------------------- hangar upgrades
+
+    public function upgrade_max(int kind) -> int {
+        if (kind == 2) { return 2; }
+        return 3;
+    }
+
+    public function upgrade_level(int kind) -> int {
+        if (kind == 1) { return self.up_heat; }
+        if (kind == 2) { return self.up_power; }
+        return self.up_hp;
+    }
+
+    //  Cost to go from `level` to the next one, or -1 when maxed.
+    public function upgrade_cost_at(int kind, int level) -> int {
+        if (level >= self.upgrade_max(kind)) { return -1; }
+        if (kind == 2) {
+            if (level == 0) { return 40; }
+            return 100;
+        }
+        if (level == 0) { return 25; }
+        if (level == 1) { return 60; }
+        return 120;
+    }
+
+    public function upgrade_cost(int kind) -> int {
+        return self.upgrade_cost_at(kind, self.upgrade_level(kind));
+    }
+
+    private function spent_coins() -> int {
+        var int spent = 0;
+        var int kind = 0;
+        while (kind < 3) {
+            var int lv = 0;
+            let int owned = self.upgrade_level(kind);
+            while (lv < owned) {
+                let int cost = self.upgrade_cost_at(kind, lv);
+                if (cost > 0) { spent = spent + cost; }
+                lv = lv + 1;
+            }
+            kind = kind + 1;
+        }
+        return spent;
+    }
+
+    public function coin_balance() -> int {
+        return self.total_coins() - self.spent_coins();
+    }
+
+    public function buy_upgrade(int kind) -> bool {
+        let int level = self.upgrade_level(kind);
+        let int cost = self.upgrade_cost_at(kind, level);
+        if (cost < 0) { return false; }
+        if (self.coin_balance() < cost) { return false; }
+        if (kind == 1) {
+            self.up_heat = level + 1;
+        } else if (kind == 2) {
+            self.up_power = level + 1;
+        } else {
+            self.up_hp = level + 1;
+        }
+        self.save();
+        return true;
+    }
+
+    public function best_level() -> int {
+        var int best = 0;
+        var int i = 0;
+        while (i < list.list_len<Run>(&self.runs)) {
+            let int lv = self.level_at(i);
+            if (lv > best) { best = lv; }
+            i = i + 1;
+        }
+        return best;
+    }
 
     public function best_score() -> int {
         if (list.list_len<Run>(&self.runs) == 0) { return 0; }
@@ -251,7 +409,7 @@ public class ScoreBook {
 
     public function add_run(
         int score, int wave, int kills, int shots, int hits,
-        int bombs, int seconds, int combo, int difficulty
+        int bombs, int seconds, int combo, int difficulty, int coins
     ) -> int {
         let int rank = self.rank_for(score);
         list.list_push<Run>(&self.runs, Run {
@@ -263,7 +421,8 @@ public class ScoreBook {
             bombs: bombs,
             seconds: seconds,
             combo: combo,
-            difficulty: difficulty
+            difficulty: difficulty,
+            coins: coins
         });
         sort_runs(&self.runs);
         if (list.list_len<Run>(&self.runs) > MAX_RUNS) {
@@ -281,6 +440,14 @@ public class ScoreBook {
 
     public function save() -> void {
         var list.List<uint8> buf = list.list_new<uint8>(64);
+        list.list_push<uint8>(&buf, 85 as uint8);
+        push_sep(&buf);
+        push_int(&buf, self.up_hp);
+        push_sep(&buf);
+        push_int(&buf, self.up_heat);
+        push_sep(&buf);
+        push_int(&buf, self.up_power);
+        push_line(&buf);
         var int i = 0;
         while (i < list.list_len<Run>(&self.runs)) {
             let Run r = list.list_get<Run>(&self.runs, i);
@@ -301,6 +468,8 @@ public class ScoreBook {
             push_int(&buf, r.combo);
             push_sep(&buf);
             push_int(&buf, r.difficulty);
+            push_sep(&buf);
+            push_int(&buf, r.coins);
             push_line(&buf);
             i = i + 1;
         }
@@ -314,6 +483,9 @@ public class ScoreBook {
     public function wipe() -> void {
         var list.List<Run> fresh = list.list_new<Run>(8);
         self.runs = fresh;
+        self.up_hp = 0;
+        self.up_heat = 0;
+        self.up_power = 0;
         self.save();
     }
 }

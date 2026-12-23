@@ -18,6 +18,20 @@ import db;
 import game;
 import screens;
 
+//  The engine's window class ships without a class cursor, so the pointer has to
+//  be installed here or the menus have nothing to aim with.
+extern "C" __stdcall types.HCURSOR function LoadCursorA(ptr void hInstance, int64 name);
+extern "C" __stdcall types.HCURSOR function SetCursor(types.HCURSOR cursor);
+extern "C" __stdcall types.HCURSOR function SetClassLongPtrA(
+    types.HWND hwnd,
+    int32 index,
+    types.HCURSOR value
+);
+
+const int32 GCLP_HCURSOR = 0 - 12;
+const int64 IDC_ARROW = 32512;
+const int32 SW_MAXIMIZE = 3;
+
 const int32 VK_BACKSPACE = 0x08;
 const int32 VK_B = 0x42;
 const int32 VK_C = 0x43;
@@ -50,7 +64,7 @@ int function run_selftest() {
     // Score database round trip.
     var db.ScoreBook book = db.ScoreBook.open_at("build/selftest.db");
     book.wipe();
-    let int rank = book.add_run(4321, 3, 9, 120, 44, 2, 88, 7, 1);
+    let int rank = book.add_run(4321, 3, 9, 120, 44, 2, 88, 7, 1, 12);
     if (book.count() != 1) {
         print("db: expected one run");
         failures = failures + 1;
@@ -73,8 +87,211 @@ int function run_selftest() {
         print("db: field recovery failed");
         failures = failures + 1;
     }
+    if (reopened.coins_at(0) != 12 || reopened.total_coins() != 12) {
+        print("db: coin bank did not survive the round trip");
+        failures = failures + 1;
+    }
+    if (reopened.level_at(0) != 1) {
+        print("db: level derived from wave is wrong");
+        failures = failures + 1;
+    }
+
+    //  Hangar shop: no coins means no upgrade, then a rich run can buy one
+    //  and the level and spend survive a reload.
+    if (reopened.coin_balance() != 12) {
+        print("shop: balance should equal unspent coins");
+        failures = failures + 1;
+    }
+    if (reopened.buy_upgrade(0)) {
+        print("shop: bought an upgrade without enough coins");
+        failures = failures + 1;
+    }
+    reopened.add_run(1000, 2, 2, 20, 10, 0, 30, 2, 1, 100);
+    if (reopened.coin_balance() != 112) {
+        print("shop: balance did not include the second run");
+        failures = failures + 1;
+    }
+    if (!reopened.buy_upgrade(0)) {
+        print("shop: could not buy an affordable upgrade");
+        failures = failures + 1;
+    }
+    if (reopened.upgrade_level(0) != 1 || reopened.coin_balance() != 87) {
+        print("shop: purchase did not charge the right price");
+        failures = failures + 1;
+    }
+    if (reopened.upgrade_cost(0) != 60) {
+        print("shop: second airframe level should cost 60");
+        failures = failures + 1;
+    }
+    var db.ScoreBook shop_reopened = db.ScoreBook.open_at("build/selftest.db");
+    if (shop_reopened.upgrade_level(0) != 1) {
+        print("shop: upgrade level did not persist");
+        failures = failures + 1;
+    }
+    if (shop_reopened.coin_balance() != 87) {
+        print("shop: spent coins were not remembered");
+        failures = failures + 1;
+    }
     book.wipe();
     file.remove("build/selftest.db");
+
+    // Mouse: hovering the hangar row highlights it, then a click on the first
+    // row starts a mission.
+    var gfx.Scenery test_scenery = gfx.Scenery.create();
+    var screens.Screens mouse_app = screens.Screens.create(7 as uint64);
+    mouse_app.state = screens.SCREEN_TITLE;
+    var screens.Input mouse_keys = screens.input_idle();
+    mouse_keys.mouse_x = 200;
+    mouse_keys.mouse_y = 440;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    let bool hover_ok = (mouse_app.menu_index == screens.MENU_HANGAR);
+    mouse_keys.mouse_y = 400;
+    mouse_keys.mouse_click = true;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    if (!hover_ok) {
+        print("mouse: hover did not select the hangar row");
+        failures = failures + 1;
+    }
+    if (mouse_app.state != screens.SCREEN_FLYING) {
+        print("mouse: click did not start a mission");
+        failures = failures + 1;
+    }
+
+    // Pause rows, debrief rows and the hangar back plate answer the mouse too.
+    mouse_app.state = screens.SCREEN_PAUSED;
+    mouse_keys.mouse_x = 400;
+    mouse_keys.mouse_y = 346;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    if (mouse_app.state != screens.SCREEN_TITLE) {
+        print("mouse: pause row click did not quit to the desk");
+        failures = failures + 1;
+    }
+
+    mouse_app.state = screens.SCREEN_DEBRIEF;
+    mouse_keys.mouse_x = 400;
+    mouse_keys.mouse_y = 460;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    if (mouse_app.state != screens.SCREEN_HANGAR) {
+        print("mouse: debrief row click did not open the hangar");
+        failures = failures + 1;
+    }
+
+    mouse_keys.mouse_x = 120;
+    mouse_keys.mouse_y = 560;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    if (mouse_app.state != screens.SCREEN_TITLE) {
+        print("mouse: hangar back plate did not return to the desk");
+        failures = failures + 1;
+    }
+
+    //  Climbing and firing are separate axes: holding up must not silence the guns.
+    var game.Game climbing = game.Game.create(1, 11 as uint64);
+    climbing.start_run();
+    let double climb_start_y = climbing.py;
+    var int climb_step = 0;
+    while (climb_step < 60) {
+        climbing.update(0.016, true, false, false, false, true, false, false, &test_scenery);
+        climb_step = climb_step + 1;
+    }
+    if (climbing.py >= climb_start_y) {
+        print("combat: holding up did not climb");
+        failures = failures + 1;
+    }
+    if (climbing.shots_fired < 4) {
+        print("combat: holding up stopped the guns");
+        failures = failures + 1;
+    }
+
+    //  Sectors: four waves each, and coins bank when they are picked up.
+    if (game.level_for_wave(1) != 1 || game.level_for_wave(4) != 1 || game.level_for_wave(5) != 2) {
+        print("levels: wave to level mapping is wrong");
+        failures = failures + 1;
+    }
+    var game.Game rich = game.Game.create(1, 13 as uint64);
+    rich.start_run();
+    if (rich.level != 1 || rich.coins != 0) {
+        print("levels: run did not start on level 1 with an empty purse");
+        failures = failures + 1;
+    }
+    let int purse_start_score = rich.score;
+    rich.spawn_coin(rich.px, rich.py, 20.0);
+    var int coin_step = 0;
+    while (coin_step < 8) {
+        rich.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+        coin_step = coin_step + 1;
+    }
+    if (rich.coins != 1) {
+        print("coins: pickup was not banked");
+        failures = failures + 1;
+    }
+    if (rich.score <= purse_start_score) {
+        print("coins: pickup paid no score");
+        failures = failures + 1;
+    }
+
+    //  Powerups: the P crate raises the gun level and adds wing shots.
+    var game.Game armed = game.Game.create(1, 15 as uint64);
+    armed.start_run();
+    if (armed.power != 1) {
+        print("powerups: run did not start with base guns");
+        failures = failures + 1;
+    }
+    armed.spawn_pickup(5, armed.px, armed.py);
+    armed.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+    if (armed.power != 2) {
+        print("powerups: power crate did not upgrade the guns");
+        failures = failures + 1;
+    }
+    let int shots_before = armed.shots_fired;
+    armed.update(0.016, false, false, false, false, true, false, false, &test_scenery);
+    if (armed.shots_fired - shots_before < 4) {
+        print("powerups: upgraded guns did not add wing shots");
+        failures = failures + 1;
+    }
+    armed.spawn_pickup(6, armed.px, armed.py);
+    armed.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+    if (armed.rapid_timer <= 0.0) {
+        print("powerups: rapid crate did not start the timer");
+        failures = failures + 1;
+    }
+    armed.spawn_pickup(7, armed.px, armed.py);
+    armed.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+    if (armed.magnet_timer <= 0.0) {
+        print("powerups: magnet crate did not start the timer");
+        failures = failures + 1;
+    }
+
+    //  Bought upgrades feed the next sortie.
+    var game.Game stock = game.Game.create(1, 21 as uint64);
+    stock.start_run();
+    var int stock_i = 0;
+    while (stock_i < 20) {
+        stock.update(0.016, false, false, false, false, true, false, false, &test_scenery);
+        stock_i = stock_i + 1;
+    }
+    let double stock_heat = stock.heat;
+    var game.Game tuned = game.Game.create(1, 21 as uint64);
+    tuned.upgrade_hp = 2;
+    tuned.upgrade_heat = 3;
+    tuned.upgrade_power = 2;
+    tuned.start_run();
+    if (tuned.max_hp != 140.0) {
+        print("shop: airframe upgrade did not add hull");
+        failures = failures + 1;
+    }
+    if (tuned.power != 3) {
+        print("shop: power upgrade did not arm the wing guns");
+        failures = failures + 1;
+    }
+    var int tuned_i = 0;
+    while (tuned_i < 20) {
+        tuned.update(0.016, false, false, false, false, true, false, false, &test_scenery);
+        tuned_i = tuned_i + 1;
+    }
+    if (tuned.heat >= stock_heat) {
+        print("shop: gun heat upgrade did not cool the guns");
+        failures = failures + 1;
+    }
 
     // BMP writer.
     var canvas.Canvas tile = canvas.Canvas.create(16 as int32, 16 as int32);
@@ -114,21 +331,8 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
     shot.save_bmp("build/shot_records.bmp");
 
     app.state = screens.SCREEN_FLYING;
-    var screens.Input demo = screens.Input {
-        up: false,
-        down: false,
-        left: false,
-        right: false,
-        fire: true,
-        confirm: false,
-        back: false,
-        roll_edge: false,
-        bomb_edge: false,
-        up_edge: false,
-        down_edge: false,
-        left_edge: false,
-        right_edge: false
-    };
+    var screens.Input demo = screens.input_idle();
+    demo.fire = true;
     var int i = 0;
     while (i < 540) {
         demo.up = (i % 160) < 40;
@@ -149,6 +353,8 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
 
     app.run_score = 128450;
     app.run_wave = 7;
+    app.run_level = 2;
+    app.run_coins = 84;
     app.run_kills = 43;
     app.run_shots = 610;
     app.run_hits = 288;
@@ -167,21 +373,8 @@ void function render_all_shots(borrow mut ptr screens.Screens app, borrow ptr gf
 
 int function run_bench(borrow mut ptr screens.Screens app, borrow ptr gfx.Scenery scenery) {
     var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
-    var screens.Input idle = screens.Input {
-        up: false,
-        down: false,
-        left: false,
-        right: false,
-        fire: true,
-        confirm: false,
-        back: false,
-        roll_edge: false,
-        bomb_edge: false,
-        up_edge: false,
-        down_edge: false,
-        left_edge: false,
-        right_edge: false
-    };
+    var screens.Input idle = screens.input_idle();
+    idle.fire = true;
     app.state = screens.SCREEN_FLYING;
     var int warm = 0;
     while (warm < 30) {
@@ -258,6 +451,11 @@ int function main() {
         return 1;
     }
 
+    let types.HCURSOR arrow = LoadCursorA(nullptr, IDC_ARROW);
+    SetClassLongPtrA(window.handle(), GCLP_HCURSOR, arrow);
+    SetCursor(arrow);
+    user32.ShowWindow(window.handle(), SW_MAXIMIZE);
+
     var canvas.Canvas screen = canvas.Canvas.create(960 as int32, 600 as int32);
     var time.Timer timer = time.Timer.create();
 
@@ -269,6 +467,7 @@ int function main() {
     var bool prev_back = false;
     var bool prev_roll = false;
     var bool prev_bomb = false;
+    var bool prev_mouse = false;
 
     var int fps = 60;
     var int frame_accum = 0;
@@ -296,8 +495,15 @@ int function main() {
         let bool roll_down = user32.is_key_down(user32.VK_SHIFT);
         let bool bomb_down = user32.is_key_down(VK_B) || user32.is_key_down(VK_C)
                           || user32.is_key_down(user32.VK_CONTROL);
+        let int mouse_x = screen.frame_x(window.mouse_x());
+        let int mouse_y = screen.frame_y(window.mouse_y());
+        let bool mouse_down = window.is_mouse_down();
+        let bool mouse_click = mouse_down && !prev_mouse;
+        prev_mouse = mouse_down;
+        //  Left mouse is a second trigger, so climbing with the keyboard never
+        //  competes with the fire key on keyboards with limited rollover.
         let bool fire_down = user32.is_key_down(VK_X) || user32.is_key_down(VK_Z)
-                          || user32.is_key_down(user32.VK_SPACE);
+                          || user32.is_key_down(user32.VK_SPACE) || mouse_down;
 
         if (app.state == screens.SCREEN_FLYING && user32.is_key_down(VK_Q)) {
             app.quit_requested = true;
@@ -316,7 +522,10 @@ int function main() {
             up_edge: up_down && !prev_up,
             down_edge: down_down && !prev_down,
             left_edge: left_down && !prev_left,
-            right_edge: right_down && !prev_right
+            right_edge: right_down && !prev_right,
+            mouse_x: mouse_x,
+            mouse_y: mouse_y,
+            mouse_click: mouse_click
         };
         prev_up = up_down;
         prev_down = down_down;

@@ -21,6 +21,8 @@ public const int KIND_BOMBER = 2;
 public const int KIND_BALLOON = 3;
 public const int KIND_FLAK = 4;
 
+public const int PICK_COIN = 4;
+
 const int VIEW_W = 960;
 const int VIEW_H = 516;
 const int HUD_Y = 516;
@@ -28,7 +30,7 @@ const int HUD_Y = 516;
 const int MAX_BULLETS = 150;
 const int MAX_SHOTS = 140;
 const int MAX_ENEMIES = 22;
-const int MAX_PICKUPS = 10;
+const int MAX_PICKUPS = 20;
 const int MAX_PARTICLES = 220;
 const int MAX_RINGS = 22;
 const int MAX_FLOATERS = 18;
@@ -137,6 +139,12 @@ double function approach(double value, double target, double step) {
     return moved;
 }
 
+//  Four waves to a sector: the last of each is a dreadnought fight.
+public int function level_for_wave(int wave) {
+    if (wave < 1) { return 1; }
+    return (wave + 3) / 4;
+}
+
 double function clampd(double v, double lo, double hi) {
     if (v < lo) { return lo; }
     if (v > hi) { return hi; }
@@ -165,6 +173,14 @@ public class Game {
     public int damage_taken;
     public int star_timer_i;
     public int best_score_hint;
+    public int level;
+    public int coins;
+    public int power;
+    public double rapid_timer;
+    public double magnet_timer;
+    public int upgrade_hp;
+    public int upgrade_heat;
+    public int upgrade_power;
 
     // player
     public double px;
@@ -314,6 +330,14 @@ public class Game {
             damage_taken: 0,
             star_timer_i: 0,
             best_score_hint: 0,
+            level: 0,
+            coins: 0,
+            power: 1,
+            rapid_timer: 0.0,
+            magnet_timer: 0.0,
+            upgrade_hp: 0,
+            upgrade_heat: 0,
+            upgrade_power: 0,
             px: 210.0,
             py: 280.0,
             pvx: 0.0,
@@ -425,6 +449,11 @@ public class Game {
         self.damage_taken = 0;
         self.star_timer = 0.0;
         self.star_timer_i = 0;
+        self.level = 0;
+        self.coins = 0;
+        self.power = 1 + self.upgrade_power;
+        self.rapid_timer = 0.0;
+        self.magnet_timer = 0.0;
         self.px = 210.0;
         self.py = 280.0;
         self.pvx = 0.0;
@@ -439,6 +468,7 @@ public class Game {
             self.max_hp = 110.0;
             self.max_bombs = 3;
         }
+        self.max_hp = self.max_hp + (self.upgrade_hp as double) * 15.0;
         self.hp = self.max_hp;
         self.heat = 0.0;
         self.overheated = false;
@@ -540,6 +570,9 @@ public class Game {
         self.combo_timer = 0.0;
         self.banner_timer = 2.6;
         self.banner_max = 2.6;
+        let int next_level = level_for_wave(self.wave);
+        let bool level_up = next_level > self.level;
+        self.level = next_level;
         if (self.wave % 4 == 0) {
             self.boss_pending = true;
             self.banner_kind = 1;
@@ -551,6 +584,11 @@ public class Game {
         } else {
             self.boss_pending = false;
             self.banner_kind = 0;
+            if (level_up) {
+                self.banner_kind = 4;
+                self.banner_timer = 3.0;
+                self.banner_max = 3.0;
+            }
             var int remaining = 4 + self.wave;
             if (remaining > 15) { remaining = 15; }
             self.wave_remaining = remaining;
@@ -608,6 +646,34 @@ public class Game {
 
     private double function rand01() {
         return self.rng.next_double();
+    }
+
+    // ------------------------------------------------------------- sectors
+
+    public int function level_index() {
+        var int l = self.level;
+        if (l < 1) { l = 1; }
+        return (l - 1) % 5;
+    }
+
+    public string function level_name() {
+        let int idx = self.level_index();
+        if (idx == 0) { return "DUNE SEA"; }
+        if (idx == 1) { return "CANYON RUN"; }
+        if (idx == 2) { return "SALT FLATS"; }
+        if (idx == 3) { return "RED MESA"; }
+        return "NIGHT PATROL";
+    }
+
+    //  A light wash over the play field, so each sector reads at a glance:
+    //  dust, canyon amber, salt glare, mesa red, then blue night.
+    public uint32 function level_tint() {
+        let int idx = self.level_index();
+        if (idx == 0) { return palette.argb(18, 226, 168, 104); }
+        if (idx == 1) { return palette.argb(26, 206, 124, 74); }
+        if (idx == 2) { return palette.argb(30, 240, 224, 190); }
+        if (idx == 3) { return palette.argb(34, 172, 78, 58); }
+        return palette.argb(86, 20, 28, 46);
     }
 
     private int function rand_range(int lo, int hi) {
@@ -687,14 +753,14 @@ public class Game {
     private void function spawn_boss() {
         self.boss_active = true;
         self.boss_pending = false;
-        self.boss_hp = 360.0 + (self.wave as double) * 70.0;
+        self.boss_hp = 200.0 + (self.wave as double) * 30.0;
         self.boss_max_hp = self.boss_hp;
         self.boss_x = 1200.0;
         self.boss_y = 270.0;
         self.boss_anim = 0.0;
-        self.boss_gun_a = 2.0;
-        self.boss_gun_b = 3.4;
-        self.boss_bomb_timer = 3.0;
+        self.boss_gun_a = 2.4;
+        self.boss_gun_b = 4.4;
+        self.boss_bomb_timer = 5.0;
         self.boss_hit_flash = 0.0;
         self.banner_kind = 2;
         self.banner_timer = 2.4;
@@ -726,6 +792,14 @@ public class Game {
         if (self.invuln > 0.0) { self.invuln = self.invuln - dt; }
         if (self.player_hit_flash > 0.0) { self.player_hit_flash = self.player_hit_flash - dt; }
         if (self.muzzle_timer > 0.0) { self.muzzle_timer = self.muzzle_timer - dt; }
+        if (self.rapid_timer > 0.0) {
+            self.rapid_timer = self.rapid_timer - dt;
+            if (self.rapid_timer < 0.0) { self.rapid_timer = 0.0; }
+        }
+        if (self.magnet_timer > 0.0) {
+            self.magnet_timer = self.magnet_timer - dt;
+            if (self.magnet_timer < 0.0) { self.magnet_timer = 0.0; }
+        }
         if (self.star_timer > 0.0) {
             self.star_timer = self.star_timer - dt;
             if (self.star_timer < 0.0) { self.star_timer = 0.0; }
@@ -755,9 +829,25 @@ public class Game {
             self.spawn_bullet(self.px + 54.0, self.py - 11.0, 900.0, 0.0);
             self.spawn_bullet(self.px + 54.0, self.py + 7.0, 900.0, 0.0);
             self.shots_fired = self.shots_fired + 2;
+            //  Wing guns open up as the power upgrade climbs.
+            if (self.power >= 2) {
+                self.spawn_bullet(self.px + 42.0, self.py - 16.0, 880.0, -130.0);
+                self.spawn_bullet(self.px + 42.0, self.py + 12.0, 880.0, 130.0);
+                self.shots_fired = self.shots_fired + 2;
+            }
+            if (self.power >= 3) {
+                self.spawn_bullet(self.px + 36.0, self.py - 20.0, 850.0, -260.0);
+                self.spawn_bullet(self.px + 36.0, self.py + 16.0, 850.0, 260.0);
+                self.shots_fired = self.shots_fired + 2;
+            }
             self.fire_cd = 0.098;
+            if (self.rapid_timer > 0.0) { self.fire_cd = 0.062; }
             self.muzzle_timer = 0.055;
-            self.heat = self.heat + 7.2;
+            var double heat_gain = 7.2;
+            if (self.rapid_timer > 0.0) { heat_gain = 2.4; }
+            heat_gain = heat_gain - (self.upgrade_heat as double) * 1.2;
+            if (heat_gain < 1.2) { heat_gain = 1.2; }
+            self.heat = self.heat + heat_gain;
             if (self.heat >= 100.0) {
                 self.heat = 100.0;
                 self.overheated = true;
@@ -930,15 +1020,15 @@ public class Game {
         }
         var double rage = 1.0;
         if (self.boss_hp < self.boss_max_hp * 0.4) {
-            rage = 0.62;
+            rage = 0.78;
         }
         self.boss_gun_a = self.boss_gun_a - dt;
         if (self.boss_gun_a <= 0.0) {
-            self.boss_gun_a = 1.8 * rage;
+            self.boss_gun_a = 2.6 * rage;
             var int i = 0;
-            while (i < 5) {
-                let double spread = ((i as double) - 2.0) * 0.085;
-                self.fire_aimed(self.boss_x - 94.0, self.boss_y + 8.0, 330.0, spread);
+            while (i < 3) {
+                let double spread = ((i as double) - 1.0) * 0.13;
+                self.fire_aimed(self.boss_x - 94.0, self.boss_y + 8.0, 300.0, spread);
                 i = i + 1;
             }
             self.add_spark(self.boss_x - 94.0, self.boss_y + 8.0, 40.0, 240.0, 200, 4);
@@ -946,18 +1036,18 @@ public class Game {
         }
         self.boss_gun_b = self.boss_gun_b - dt;
         if (self.boss_gun_b <= 0.0) {
-            self.boss_gun_b = 3.6 * rage;
+            self.boss_gun_b = 4.8 * rage;
             var int k = 0;
-            while (k < 10) {
-                let double angle = (k as double) / 10.0 * math.TAU + self.boss_anim;
-                self.spawn_shot(self.boss_x, self.boss_y, math.cos(angle) * 210.0, math.sin(angle) * 210.0, 0.0, 0);
+            while (k < 8) {
+                let double angle = (k as double) / 8.0 * math.TAU + self.boss_anim;
+                self.spawn_shot(self.boss_x, self.boss_y, math.cos(angle) * 190.0, math.sin(angle) * 190.0, 0.0, 0);
                 k = k + 1;
             }
             sfx.play_flak();
         }
         self.boss_bomb_timer = self.boss_bomb_timer - dt;
         if (self.boss_bomb_timer <= 0.0) {
-            self.boss_bomb_timer = 4.2 * rage;
+            self.boss_bomb_timer = 5.4 * rage;
             self.spawn_shot(self.boss_x - 40.0, self.boss_y + 44.0, -30.0, 60.0, 300.0, 1);
             self.spawn_shot(self.boss_x + 20.0, self.boss_y + 44.0, 10.0, 60.0, 300.0, 1);
         }
@@ -1153,6 +1243,7 @@ public class Game {
         self.shake_timer = 0.22;
         self.shake_mag = 4.5;
         self.maybe_drop(e.x, e.y, e.kind);
+        self.maybe_coin(e.x, e.y, e.kind);
         self.deactivate_enemy(index);
     }
 
@@ -1160,7 +1251,7 @@ public class Game {
         self.boss_active = false;
         self.boss_hp = 0.0;
         self.boss_dead_timer = 2.8;
-        let int awarded = 3500 * self.combo_mult();
+        let int awarded = 3500 * self.combo_mult() + 500 * self.level;
         self.score = self.score + awarded;
         self.kills = self.kills + 1;
         self.combo = self.combo + 3;
@@ -1176,7 +1267,56 @@ public class Game {
         self.banner_timer = 2.8;
         self.banner_max = 2.8;
         self.wave_remaining = 0;
+        //  The airship scatters its pay chest across the dunes.
+        var int c = 0;
+        while (c < 10) {
+            let double ang = self.rand01() * 6.2831;
+            self.spawn_coin(
+                self.boss_x + math.cos(ang) * 80.0,
+                self.boss_y + math.sin(ang) * 34.0,
+                -10.0 + self.rand01() * 60.0
+            );
+            c = c + 1;
+        }
+        self.spawn_pickup(5, self.boss_x - 40.0, self.boss_y + 10.0);
         sfx.play_boom();
+    }
+
+    public void function spawn_coin(double x, double y, double vy) {
+        let int idx = self.free_pickup();
+        if (idx < 0) { return; }
+        let double bob = self.rand01() * 6.28;
+        list.list_set<Pickup>(&self.pickups, idx, Pickup {
+            active: true, kind: PICK_COIN, x: x, y: y, vy: vy,
+            bob: bob, life: 14.0
+        });
+    }
+
+    private void function maybe_coin(double x, double y, int kind) {
+        var int chance = 45;
+        if (kind == KIND_ACE) { chance = 80; }
+        if (kind == KIND_BALLOON) { chance = 90; }
+        if (kind == KIND_BOMBER) { chance = 100; }
+        if (self.rand_range(1, 100) > chance) { return; }
+        var int count = 1;
+        if (kind == KIND_BOMBER) { count = 3; }
+        var int i = 0;
+        while (i < count) {
+            let double ox = x - (i as double) * 12.0;
+            let double oy = y - (i as double) * 8.0;
+            self.spawn_coin(ox, oy, 16.0 + self.rand01() * 26.0);
+            i = i + 1;
+        }
+    }
+
+    public void function spawn_pickup(int kind, double x, double y) {
+        let int idx = self.free_pickup();
+        if (idx < 0) { return; }
+        let double bob = self.rand01() * 6.28;
+        list.list_set<Pickup>(&self.pickups, idx, Pickup {
+            active: true, kind: kind, x: x, y: y, vy: 26.0,
+            bob: bob, life: 12.0
+        });
     }
 
     private void function maybe_drop(double x, double y, int kind) {
@@ -1185,15 +1325,19 @@ public class Game {
         if (kind == KIND_ACE) { chance = 22; }
         if (kind == KIND_BALLOON) { chance = 40; }
         if (self.rand_range(1, 100) > chance) { return; }
-        let int idx = self.free_pickup();
-        if (idx < 0) { return; }
-        var int pick = self.rand_range(0, 3);
-        if (self.hp > self.max_hp - 25.0 && pick == 0) { pick = 1; }
+        var int roll = self.rand_range(0, 9);
+        var int pick = 0;
+        if (roll <= 1) { pick = 0; }
+        else if (roll == 2) { pick = 1; }
+        else if (roll == 3) { pick = 2; }
+        else if (roll == 4) { pick = 3; }
+        else if (roll <= 6) { pick = 5; }
+        else if (roll == 7) { pick = 6; }
+        else { pick = 7; }
+        if (self.hp > self.max_hp - 25.0 && pick == 0) { pick = 5; }
         if (self.bombs >= self.max_bombs && pick == 1) { pick = 2; }
-        let double bob = self.rand01() * 6.28;
-        list.list_set<Pickup>(&self.pickups, idx, Pickup {
-            active: true, kind: pick, x: x, y: y, vy: 26.0, bob: bob, life: 12.0
-        });
+        if (self.power >= 3 && pick == 5) { pick = 6; }
+        self.spawn_pickup(pick, x, y);
     }
 
     private void function update_pickups(double dt) {
@@ -1209,6 +1353,17 @@ public class Game {
             p.x = p.x - (self.speed + 24.0) * dt;
             p.y = p.y + p.vy * dt + math.sin(p.bob) * 0.6;
             if (p.y > 470.0) { p.y = 470.0; }
+            //  Magnet powerup drags every pickup toward the plane.
+            if (self.magnet_timer > 0.0) {
+                let double mdx = self.px - p.x;
+                let double mdy = self.py - p.y;
+                let double md = math.sqrt(mdx * mdx + mdy * mdy);
+                if (md > 1.0) {
+                    let double pull = 460.0 * dt;
+                    p.x = p.x + mdx / md * pull;
+                    p.y = p.y + mdy / md * pull;
+                }
+            }
             let double dx = p.x - self.px;
             let double dy = p.y - self.py;
             if (dx * dx + dy * dy <= 34.0 * 34.0) {
@@ -1234,9 +1389,29 @@ public class Game {
         } else if (p.kind == 2) {
             self.star_timer = 9.0;
             self.add_floater(p.x, p.y - 16.0, 2, 3);
-        } else {
+        } else if (p.kind == 3) {
             self.shield = 1;
             self.add_floater(p.x, p.y - 16.0, 1, 4);
+        } else if (p.kind == 5) {
+            if (self.power < 3) {
+                self.power = self.power + 1;
+                self.add_floater(p.x, p.y - 16.0, self.power, 5);
+            } else {
+                self.score = self.score + 500 * self.combo_mult();
+                self.add_floater(p.x, p.y - 16.0, 500 * self.combo_mult(), 0);
+            }
+        } else if (p.kind == 6) {
+            self.rapid_timer = 9.0;
+            self.add_floater(p.x, p.y - 16.0, 9, 6);
+        } else if (p.kind == 7) {
+            self.magnet_timer = 10.0;
+            self.add_floater(p.x, p.y - 16.0, 10, 7);
+        } else {
+            let int value = 50 * self.combo_mult();
+            self.coins = self.coins + 1;
+            self.score = self.score + value;
+            self.add_floater(p.x, p.y - 16.0, value, 0);
+            self.add_ring(p.x, p.y, 3.0, 26.0, 0.35, 246, 214, 130, 1.5);
         }
         self.add_ring(p.x, p.y, 4.0, 40.0, 0.4, 244, 228, 190, 2.0);
         sfx.play_pickup();
@@ -1766,11 +1941,30 @@ public class Game {
                         arm = arm + 1;
                     }
                     (*screen).draw_circle((x) as int32, (y + bob) as int32, 3 as int32, palette.CREAM);
-                } else {
+                } else if (p.kind == 3) {
                     (*screen).draw_circle((x) as int32, (y + bob) as int32, 11 as int32, palette.INK_SOFT);
                     (*screen).draw_circle((x) as int32, (y + bob) as int32, 9 as int32, palette.TEAL);
                     (*screen).draw_ring_alpha((x) as int32, (y + bob) as int32, 4.0, 6.0,
                         palette.argb(200, 198, 224, 226));
+                } else if (p.kind == 5 || p.kind == 6 || p.kind == 7) {
+                    var uint32 box = palette.GOLD;
+                    var uint32 edge = palette.BRASS_DARK;
+                    var string letter = "P";
+                    if (p.kind == 6) { box = palette.RUST_LIGHT; edge = palette.RUST_DARK; letter = "R"; }
+                    if (p.kind == 7) { box = palette.TEAL_LIGHT; edge = palette.TEAL; letter = "M"; }
+                    (*screen).draw_ring_alpha((x) as int32, (y + bob) as int32, 14.0, 15.0,
+                        palette.argb(80, 244, 226, 190));
+                    (*screen).fill_rect((x - 10) as int32, (y - 10 + bob) as int32, 20 as int32, 20 as int32, palette.INK_SOFT);
+                    (*screen).fill_rect((x - 8) as int32, (y - 8 + bob) as int32, 16 as int32, 16 as int32, edge);
+                    (*screen).fill_rect((x - 6) as int32, (y - 6 + bob) as int32, 12 as int32, 12 as int32, box);
+                    font.draw_text(screen, x - 2, y - 4 + bob, 1, palette.INK, letter);
+                } else {
+                    (*screen).draw_ring_alpha((x) as int32, (y + bob) as int32, 12.0, 13.0,
+                        palette.argb(90, 240, 214, 140));
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 9 as int32, palette.BRASS_DARK);
+                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 7 as int32, palette.GOLD);
+                    (*screen).fill_rect((x - 3) as int32, (y - 4 + bob) as int32, 2 as int32, 6 as int32,
+                        palette.mix(palette.GOLD, palette.WHITE, 120));
                 }
             }
             i = i + 1;
@@ -1925,8 +2119,14 @@ public class Game {
                     font.draw_text(screen, x - 10, y, 1, palette.argb(alpha, 240, 230, 190), "BOMB");
                 } else if (fl.kind == 3) {
                     font.draw_text(screen, x - 10, y, 1, palette.argb(alpha, 250, 230, 160), "STAR");
-                } else {
+                } else if (fl.kind == 4) {
                     font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 190, 220, 230), "SHIELD");
+                } else if (fl.kind == 5) {
+                    font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 250, 220, 140), "POWER");
+                } else if (fl.kind == 6) {
+                    font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 252, 176, 140), "RAPID");
+                } else {
+                    font.draw_text(screen, x - 15, y, 1, palette.argb(alpha, 170, 214, 224), "MAGNET");
                 }
             }
             i = i + 1;
@@ -1959,9 +2159,10 @@ public class Game {
         font.draw_int_padded(screen, 16, HUD_Y + 20, 3, palette.CREAM, self.display_score, 6);
         font.draw_text(screen, 16, HUD_Y + 47, 1, palette.PAPER_DIM, "BEST");
         font.draw_int_padded(screen, 52, HUD_Y + 47, 1, palette.GOLD, self.best_score_hint, 6);
-        font.draw_text(screen, 16, HUD_Y + 64, 1, palette.PAPER_DIM, "MULT");
-        font.draw_text(screen, 52, HUD_Y + 64, 1, palette.CREAM, "X");
-        font.draw_int(screen, 62, HUD_Y + 64, 1, palette.CREAM, self.combo_mult());
+        font.draw_text(screen, 16, HUD_Y + 64, 1, palette.PAPER_DIM, "COINS");
+        (*screen).draw_circle(56 as int32, (HUD_Y + 67) as int32, 4 as int32, palette.GOLD);
+        (*screen).draw_circle(56 as int32, (HUD_Y + 67) as int32, 2 as int32, palette.BRASS_DARK);
+        font.draw_int_padded(screen, 68, HUD_Y + 64, 1, palette.GOLD, self.coins, 3);
 
         // airframe and gun
         font.draw_text(screen, 308, HUD_Y + 9, 1, palette.PAPER_DIM, "AIRFRAME");
@@ -1970,6 +2171,8 @@ public class Game {
         ui.meter(screen, 308, HUD_Y + 55, 168, 11, (self.heat as int), 100, palette.BRASS, palette.RUST);
         if (self.overheated) {
             font.draw_text(screen, 404, HUD_Y + 44, 1, palette.DANGER, "OVERHEAT");
+        } else if (self.rapid_timer > 0.0) {
+            font.draw_text(screen, 404, HUD_Y + 44, 1, palette.GOLD, "RAPID");
         } else {
             font.draw_text(screen, 404, HUD_Y + 44, 1, palette.PAPER_DIM, "COOL");
         }
@@ -1997,11 +2200,30 @@ public class Game {
         if (self.star_timer > 0.0) {
             font.draw_text(screen, 516, HUD_Y + 54, 1, palette.GOLD, "STAR");
         }
+        if (self.magnet_timer > 0.0) {
+            font.draw_text(screen, 388, HUD_Y + 40, 1, palette.TEAL_LIGHT, "MAGNET");
+        }
 
         // wave and target count
         font.draw_text(screen, 572, HUD_Y + 9, 1, palette.PAPER_DIM, "WAVE");
         font.draw_int(screen, 572, HUD_Y + 19, 3, palette.CREAM, self.wave);
         font.draw_text(screen, 620, HUD_Y + 20, 1, palette.PAPER_DIM, self.difficulty_label());
+        font.draw_text(screen, 620, HUD_Y + 34, 1, palette.BRASS, self.level_name());
+        (*screen).fill_rect(700 as int32, (HUD_Y + 14) as int32, 56 as int32, 20 as int32, palette.PANEL_DARK);
+        (*screen).fill_rect(700 as int32, (HUD_Y + 14) as int32, 56 as int32, 1 as int32, palette.BRASS_DARK);
+        font.draw_text(screen, 706, HUD_Y + 21, 1, palette.PAPER_DIM, "LVL");
+        font.draw_int(screen, 732, HUD_Y + 17, 2, palette.GOLD, self.level);
+        font.draw_text(screen, 700, HUD_Y + 37, 1, palette.PAPER_DIM, "PWR");
+        var int pw = 0;
+        while (pw < 3) {
+            let int pw_x = 726 + pw * 10;
+            if (pw < self.power) {
+                (*screen).fill_rect(pw_x as int32, (HUD_Y + 37) as int32, 7 as int32, 7 as int32, palette.GOLD);
+            } else {
+                (*screen).fill_rect(pw_x as int32, (HUD_Y + 37) as int32, 7 as int32, 7 as int32, palette.PANEL_DARK);
+            }
+            pw = pw + 1;
+        }
         if (self.boss_active) {
             font.draw_text(screen, 572, HUD_Y + 46, 1, palette.DANGER, "DREADNOUGHT");
             ui.bar(screen, 572, HUD_Y + 57, 176, 12, (self.boss_hp as int), (self.boss_max_hp as int), palette.RUST_LIGHT);
@@ -2063,6 +2285,20 @@ public class Game {
         font.draw_percent(screen, 796, HUD_Y + 66, 1, palette.PAPER_DIM, self.shots_hit, self.shots_fired);
     }
 
+    private void function draw_level_banner(
+        borrow mut ptr canvas.Canvas screen,
+        uint32 ink,
+        uint32 dim
+    ) {
+        let int ww = font.text_width("LEVEL", 4);
+        let int digits = font.text_width("0", 4);
+        let int total = ww + 18 + digits * 2;
+        let int bx0 = 480 - total / 2;
+        font.draw_text(screen, bx0, 166, 4, ink, "LEVEL");
+        font.draw_int_padded(screen, bx0 + ww + 18, 166, 4, ink, self.level, 2);
+        font.draw_text_centered(screen, 480, 212, 1, dim, self.level_name());
+    }
+
     private void function draw_banner(borrow mut ptr canvas.Canvas screen) {
         if (self.banner_timer <= 0.0) { return; }
         let double f = self.banner_timer / self.banner_max;
@@ -2094,6 +2330,8 @@ public class Game {
             font.draw_text_centered_shadow(screen, 480, 170, 3, palette.argb((alpha * 255.0) as int, 196, 106, 78),
                 palette.argb(120, 30, 24, 20), "DREADNOUGHT");
             font.draw_text_centered(screen, 480, 212, 1, dim, "AIRSHIP ON THE HORIZON");
+        } else if (self.banner_kind == 4) {
+            self.draw_level_banner(screen, ink, dim);
         } else {
             font.draw_text_centered_shadow(screen, 480, 170, 3, ink, palette.argb(120, 30, 24, 20), "DREADNOUGHT DOWN");
             font.draw_text_centered(screen, 480, 212, 1, dim, "SQUADRON, REGROUP");
@@ -2128,6 +2366,7 @@ public class Game {
         }
         scenery.draw(screen, self.scroll, self.time, sx, sy);
         self.draw_world(screen, scenery, sx, sy);
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, VIEW_W as int32, VIEW_H as int32, self.level_tint());
         self.draw_hud(screen, fps);
         self.draw_banner(screen);
         self.draw_damage_edges(screen);
