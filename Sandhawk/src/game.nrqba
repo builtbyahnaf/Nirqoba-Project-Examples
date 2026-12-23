@@ -14,6 +14,7 @@ import sfx;
 public const int STATE_FLYING = 0;
 public const int STATE_DYING = 1;
 public const int STATE_OVER = 2;
+public const int STATE_CLEAR = 3;
 
 public const int KIND_SCOUT = 0;
 public const int KIND_ACE = 1;
@@ -180,6 +181,26 @@ public class Game {
     public int upgrade_hp;
     public int upgrade_heat;
     public int upgrade_power;
+    public int upgrade_salvage;
+    public int upgrade_bombs;
+    public int upgrade_luck;
+
+    //  Arcade stage flow and reward tracking.
+    public double stage_time;
+    public bool stage_clean;
+    public int stage_coins;
+    public double clear_timer;
+    public double clear_max;
+    public int clear_base;
+    public int clear_time_bonus;
+    public int clear_no_hit;
+    public int clear_coin_bonus;
+    public int clear_total;
+    public int clear_stage;
+    public double clear_fx_timer;
+    public int coin_chain;
+    public double coin_chain_timer;
+    public bool wave_clean;
 
     // player
     public double px;
@@ -248,6 +269,10 @@ public class Game {
     private canvas.Canvas bomber_sprite;
     private canvas.Canvas shadow_sprite;
     private canvas.Canvas puff_sprite;
+    private canvas.Canvas coin_a;
+    private canvas.Canvas coin_b;
+    private canvas.Canvas coin_c;
+    private canvas.Canvas coin_d;
 
     public static function create(uint64 seed) -> Game {
         var list.List<Bullet> bullets = list.list_new<Bullet>(16);
@@ -336,6 +361,24 @@ public class Game {
             upgrade_hp: 0,
             upgrade_heat: 0,
             upgrade_power: 0,
+            upgrade_salvage: 0,
+            upgrade_bombs: 0,
+            upgrade_luck: 0,
+            stage_time: 0.0,
+            stage_clean: true,
+            stage_coins: 0,
+            clear_timer: 0.0,
+            clear_max: 1.0,
+            clear_base: 0,
+            clear_time_bonus: 0,
+            clear_no_hit: 0,
+            clear_coin_bonus: 0,
+            clear_total: 0,
+            clear_stage: 0,
+            clear_fx_timer: 0.0,
+            coin_chain: 0,
+            coin_chain_timer: 0.0,
+            wave_clean: true,
             px: 210.0,
             py: 280.0,
             pvx: 0.0,
@@ -397,7 +440,11 @@ public class Game {
             ace_sprite: art.bake_ace(),
             bomber_sprite: art.bake_bomber(),
             shadow_sprite: gfx.bake_shadow(120, 26),
-            puff_sprite: gfx.bake_shadow(48, 48)
+            puff_sprite: gfx.bake_shadow(48, 48),
+            coin_a: gfx.bake_coin(0),
+            coin_b: gfx.bake_coin(1),
+            coin_c: gfx.bake_coin(2),
+            coin_d: gfx.bake_coin(3)
         };
     }
 
@@ -435,12 +482,27 @@ public class Game {
         self.power = 1 + self.upgrade_power;
         self.rapid_timer = 0.0;
         self.magnet_timer = 0.0;
+        self.stage_time = 0.0;
+        self.stage_clean = true;
+        self.stage_coins = 0;
+        self.clear_timer = 0.0;
+        self.clear_max = 1.0;
+        self.clear_base = 0;
+        self.clear_time_bonus = 0;
+        self.clear_no_hit = 0;
+        self.clear_coin_bonus = 0;
+        self.clear_total = 0;
+        self.clear_stage = 0;
+        self.clear_fx_timer = 0.0;
+        self.coin_chain = 0;
+        self.coin_chain_timer = 0.0;
+        self.wave_clean = true;
         self.px = 210.0;
         self.py = 280.0;
         self.pvx = 0.0;
         self.pvy = 0.0;
         self.max_hp = 110.0 + (self.upgrade_hp as double) * 15.0;
-        self.max_bombs = 3;
+        self.max_bombs = 3 + self.upgrade_bombs;
         self.hp = self.max_hp;
         self.heat = 0.0;
         self.overheated = false;
@@ -545,6 +607,12 @@ public class Game {
         let int next_level = level_for_wave(self.wave);
         let bool level_up = next_level > self.level;
         self.level = next_level;
+        self.wave_clean = true;
+        if (level_up) {
+            self.stage_time = 0.0;
+            self.stage_clean = true;
+            self.stage_coins = 0;
+        }
         if (self.wave % 4 == 0) {
             self.boss_pending = true;
             self.banner_kind = 1;
@@ -738,6 +806,44 @@ public class Game {
         self.banner_timer = 2.4;
         self.banner_max = 2.4;
         sfx.play_boss();
+    }
+
+    //  Clean wave: every enemy of a normal wave died without the hull being hit.
+    private void function award_wave_clean() {
+        if (!self.wave_clean) { return; }
+        let int bonus = 150 + 50 * self.wave;
+        self.score = self.score + bonus;
+        self.add_floater(self.px, self.py - 44.0, 0, 10);
+        self.add_floater(self.px, self.py - 28.0, bonus, 0);
+        self.add_ring(self.px, self.py, 8.0, 70.0, 0.5, 244, 226, 190, 2.0);
+        self.flash = 0.35;
+        sfx.play_pickup();
+    }
+
+    //  Arcade stage clear: pay the tally, let it count, then roll to the next stage.
+    private void function begin_stage_clear() {
+        self.state = STATE_CLEAR;
+        self.clear_stage = self.level;
+        self.clear_max = 3.8;
+        self.clear_timer = self.clear_max;
+        self.clear_fx_timer = 0.0;
+        self.clear_base = 1000 * self.level;
+        var int time_left = 180 - (self.stage_time as int);
+        if (time_left < 0) { time_left = 0; }
+        self.clear_time_bonus = time_left * 10;
+        self.clear_no_hit = 0;
+        if (self.stage_clean) { self.clear_no_hit = 750 * self.level; }
+        self.clear_coin_bonus = self.stage_coins * 25;
+        self.clear_total = self.clear_base + self.clear_time_bonus + self.clear_no_hit + self.clear_coin_bonus;
+        self.score = self.score + self.clear_total;
+        self.combo = self.combo + 1;
+        if (self.combo > self.max_combo) { self.max_combo = self.combo; }
+        self.combo_timer = 5.0;
+        self.flash = 0.5;
+        self.shake_timer = 0.4;
+        self.shake_mag = 5.0;
+        self.add_ring(self.px, self.py, 12.0, 140.0, 0.8, 255, 232, 170, 3.0);
+        sfx.play_clear();
     }
 
     private void function update_player(double dt, bool up, bool down, bool left, bool right,
@@ -1197,6 +1303,14 @@ public class Game {
         self.combo = self.combo + 1;
         if (self.combo > self.max_combo) { self.max_combo = self.combo; }
         self.combo_timer = 5.0;
+        if (self.combo == 5 || self.combo == 10 || self.combo == 15 || self.combo == 20 || self.combo == 30 || self.combo == 50) {
+            let int bonus = self.combo * 25;
+            self.score = self.score + bonus;
+            self.add_floater(self.px, self.py - 52.0, self.combo, 8);
+            self.add_floater(self.px, self.py - 36.0, bonus, 0);
+            self.add_ring(self.px, self.py, 10.0, 88.0, 0.5, 255, 214, 140, 2.5);
+            sfx.play_streak();
+        }
         self.add_floater(e.x, e.y - 20.0, awarded, 0);
         if (e.kind == KIND_BALLOON) {
             self.add_ring(e.x, e.y, 6.0, 64.0, 0.5, 240, 230, 200, 2.0);
@@ -1223,7 +1337,7 @@ public class Game {
         self.boss_active = false;
         self.boss_hp = 0.0;
         self.boss_dead_timer = 2.8;
-        let int awarded = 3500 * self.combo_mult() + 500 * self.level;
+        let int awarded = 3500 * self.combo_mult();
         self.score = self.score + awarded;
         self.kills = self.kills + 1;
         self.combo = self.combo + 3;
@@ -1269,6 +1383,7 @@ public class Game {
         if (kind == KIND_ACE) { chance = 80; }
         if (kind == KIND_BALLOON) { chance = 90; }
         if (kind == KIND_BOMBER) { chance = 100; }
+        chance = chance + self.upgrade_luck * 7;
         if (self.rand_range(1, 100) > chance) { return; }
         var int count = 1;
         if (kind == KIND_BOMBER) { count = 3; }
@@ -1296,6 +1411,7 @@ public class Game {
         if (kind == KIND_BOMBER) { chance = 35; }
         if (kind == KIND_ACE) { chance = 22; }
         if (kind == KIND_BALLOON) { chance = 40; }
+        chance = chance + self.upgrade_luck * 4;
         if (self.rand_range(1, 100) > chance) { return; }
         var int roll = self.rand_range(0, 9);
         var int pick = 0;
@@ -1379,14 +1495,26 @@ public class Game {
             self.magnet_timer = 10.0;
             self.add_floater(p.x, p.y - 16.0, 10, 7);
         } else {
-            let int value = 50 * self.combo_mult();
+            self.coin_chain = self.coin_chain + 1;
+            self.coin_chain_timer = 2.5;
+            self.stage_coins = self.stage_coins + 1;
+            let int base_value = 50 * (100 + self.upgrade_salvage * 25) / 100;
+            var int chain_bonus = self.coin_chain;
+            if (chain_bonus > 10) { chain_bonus = 10; }
+            let int value = (base_value + chain_bonus * 5) * self.combo_mult();
             self.coins = self.coins + 1;
             self.score = self.score + value;
             self.add_floater(p.x, p.y - 16.0, value, 0);
             self.add_ring(p.x, p.y, 3.0, 26.0, 0.35, 246, 214, 130, 1.5);
+            if (self.coin_chain == 5 || self.coin_chain == 10 || self.coin_chain == 15) {
+                self.add_floater(p.x, p.y - 32.0, self.coin_chain, 9);
+                sfx.play_streak();
+            } else {
+                sfx.play_coin();
+            }
         }
         self.add_ring(p.x, p.y, 4.0, 40.0, 0.4, 244, 228, 190, 2.0);
-        sfx.play_pickup();
+        if (p.kind != PICK_COIN) { sfx.play_pickup(); }
     }
 
     private void function hit_player(int amount) {
@@ -1405,6 +1533,10 @@ public class Game {
         self.damage_taken = self.damage_taken + amount;
         self.combo = 0;
         self.combo_timer = 0.0;
+        self.wave_clean = false;
+        self.stage_clean = false;
+        self.coin_chain = 0;
+        self.coin_chain_timer = 0.0;
         self.invuln = 1.25;
         self.player_hit_flash = 0.28;
         self.vignette = 1.0;
@@ -1647,6 +1779,26 @@ public class Game {
             if (self.display_score > self.score) { self.display_score = self.score; }
         }
 
+        if (self.state == STATE_CLEAR) {
+            self.clear_timer = self.clear_timer - dt;
+            self.scroll = self.scroll + self.speed * 0.45 * dt;
+            self.clear_fx_timer = self.clear_fx_timer - dt;
+            if (self.clear_fx_timer <= 0.0) {
+                self.clear_fx_timer = 0.16;
+                let double fx_x = 180.0 + self.rand01() * 600.0;
+                let double fx_y = 110.0 + self.rand01() * 260.0;
+                let int fr = 240 + self.rand_range(0, 15);
+                let int fg = 170 + self.rand_range(0, 60);
+                self.add_ring(fx_x, fx_y, 4.0, 54.0 + self.rand01() * 40.0, 0.5, fr, fg, 130, 2.0);
+                self.add_spark(fx_x, fx_y, 80.0, 220.0, 220, 3);
+            }
+            self.update_particles(dt);
+            if (self.clear_timer <= 0.0) {
+                self.state = STATE_FLYING;
+                self.advance_wave();
+            }
+            return;
+        }
         if (self.state == STATE_DYING) {
             self.die_timer = self.die_timer - dt;
             self.update_particles(dt);
@@ -1664,6 +1816,14 @@ public class Game {
 
         self.run_seconds = self.run_seconds + dt;
         self.run_seconds_i = self.run_seconds as int;
+        self.stage_time = self.stage_time + dt;
+        if (self.coin_chain > 0) {
+            self.coin_chain_timer = self.coin_chain_timer - dt;
+            if (self.coin_chain_timer <= 0.0) {
+                self.coin_chain = 0;
+                self.coin_chain_timer = 0.0;
+            }
+        }
         self.scroll = self.scroll + self.speed * dt;
         self.update_player(dt, up, down, left, right, fire, roll, bomb);
 
@@ -1693,7 +1853,7 @@ public class Game {
         } else if (self.boss_dead_timer > 0.0) {
             self.boss_dead_timer = self.boss_dead_timer - dt;
             if (self.boss_dead_timer <= 0.0) {
-                self.advance_wave();
+                self.begin_stage_clear();
             }
         } else if (self.wave_remaining > 0) {
             self.spawn_timer = self.spawn_timer - dt;
@@ -1705,6 +1865,7 @@ public class Game {
                 self.wave_remaining = self.wave_remaining - 1;
             }
         } else if (self.active_enemies() == 0) {
+            self.award_wave_clean();
             self.advance_wave();
         }
 
@@ -1932,10 +2093,16 @@ public class Game {
                 } else {
                     (*screen).draw_ring_alpha((x) as int32, (y + bob) as int32, 12.0, 13.0,
                         palette.argb(90, 240, 214, 140));
-                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 9 as int32, palette.BRASS_DARK);
-                    (*screen).draw_circle((x) as int32, (y + bob) as int32, 7 as int32, palette.GOLD);
-                    (*screen).fill_rect((x - 3) as int32, (y - 4 + bob) as int32, 2 as int32, 6 as int32,
-                        palette.mix(palette.GOLD, palette.WHITE, 120));
+                    let int spin = (((self.time * 9.0) as int) + ((p.bob * 2.0) as int)) % 4;
+                    if (spin == 0) {
+                        (*screen).blit_alpha(&self.coin_a, x - 9, y - 9 + bob);
+                    } else if (spin == 1) {
+                        (*screen).blit_alpha(&self.coin_b, x - 9, y - 9 + bob);
+                    } else if (spin == 2) {
+                        (*screen).blit_alpha(&self.coin_c, x - 9, y - 9 + bob);
+                    } else {
+                        (*screen).blit_alpha(&self.coin_d, x - 9, y - 9 + bob);
+                    }
                 }
             }
             i = i + 1;
@@ -2096,8 +2263,19 @@ public class Game {
                     font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 250, 220, 140), "POWER");
                 } else if (fl.kind == 6) {
                     font.draw_text(screen, x - 12, y, 1, palette.argb(alpha, 252, 176, 140), "RAPID");
-                } else {
+                } else if (fl.kind == 7) {
                     font.draw_text(screen, x - 15, y, 1, palette.argb(alpha, 170, 214, 224), "MAGNET");
+                } else if (fl.kind == 8) {
+                    let uint32 hot = palette.argb(alpha, 255, 216, 124);
+                    let uint32 pale = palette.argb(alpha, 255, 240, 200);
+                    font.draw_text(screen, x - 55, y, 2, hot, "STREAK");
+                    font.draw_text(screen, x + 23, y, 2, pale, "X");
+                    font.draw_int(screen, x + 37, y, 2, pale, fl.value);
+                } else if (fl.kind == 9) {
+                    font.draw_text(screen, x - 22, y, 1, palette.argb(alpha, 255, 222, 146), "CHAIN X");
+                    font.draw_int(screen, x + 22, y, 1, palette.argb(alpha, 255, 240, 200), fl.value);
+                } else {
+                    font.draw_text(screen, x - 27, y, 1, palette.argb(alpha, 222, 242, 190), "CLEAN WAVE");
                 }
             }
             i = i + 1;
@@ -2308,6 +2486,53 @@ public class Game {
         }
     }
 
+    //  Arcade tally card shown between stages.
+    private void function draw_stage_clear(borrow mut ptr canvas.Canvas screen) {
+        if (self.state != STATE_CLEAR) { return; }
+        let double elapsed = self.clear_max - self.clear_timer;
+        let int x0 = 280;
+        let int y0 = 140;
+        let int w = 400;
+        let int h = 264;
+        (*screen).fill_rect_alpha(0 as int32, 0 as int32, VIEW_W as int32, VIEW_H as int32, palette.argb(140, 18, 14, 12));
+        ui.panel(screen, x0, y0, w, h, palette.mix(palette.PANEL, palette.UMBER_DARK, 30), palette.BRASS_DARK);
+        ui.corners(screen, x0 + 5, y0 + 5, w - 10, h - 10, 10, palette.BRASS);
+        font.draw_text_centered_shadow(screen, 480, y0 + 20, 3, palette.GOLD, palette.PANEL_DARK, "STAGE CLEAR");
+        var string sub = "SECTOR ";
+        font.draw_text(screen, x0 + 76, y0 + 58, 1, palette.PAPER_DIM, sub);
+        font.draw_text(screen, x0 + 118, y0 + 58, 1, palette.PAPER_DIM, self.level_name());
+        (*screen).fill_rect((x0 + 24) as int32, (y0 + 74) as int32, (w - 48) as int32, 1 as int32, palette.BRASS_DARK);
+        let int row_y0 = y0 + 86;
+        let int row_x = x0 + 34;
+        let int val_x = x0 + w - 34 - 36;
+        if (elapsed > 0.20) {
+            font.draw_text(screen, row_x, row_y0, 1, palette.PAPER_DIM, "STAGE BONUS");
+            font.draw_int_padded(screen, val_x, row_y0, 1, palette.CREAM, self.clear_base, 6);
+        }
+        if (elapsed > 0.55) {
+            font.draw_text(screen, row_x, row_y0 + 22, 1, palette.PAPER_DIM, "TIME BONUS");
+            font.draw_int_padded(screen, val_x, row_y0 + 22, 1, palette.CREAM, self.clear_time_bonus, 6);
+        }
+        if (elapsed > 0.90) {
+            font.draw_text(screen, row_x, row_y0 + 44, 1, palette.PAPER_DIM, "NO HIT BONUS");
+            font.draw_int_padded(screen, val_x, row_y0 + 44, 1, palette.GOLD, self.clear_no_hit, 6);
+        }
+        if (elapsed > 1.25) {
+            font.draw_text(screen, row_x, row_y0 + 66, 1, palette.PAPER_DIM, "COIN BONUS");
+            font.draw_int_padded(screen, val_x, row_y0 + 66, 1, palette.GOLD, self.clear_coin_bonus, 6);
+        }
+        (*screen).fill_rect((x0 + 24) as int32, (y0 + 178) as int32, (w - 48) as int32, 1 as int32, palette.BRASS_DARK);
+        if (elapsed > 1.70) {
+            font.draw_text(screen, row_x, y0 + 190, 2, palette.CREAM, "TOTAL");
+            font.draw_int_padded(screen, x0 + w - 34 - 72, y0 + 184, 2, palette.GOLD, self.clear_total, 6);
+        }
+        if (elapsed > 2.30) {
+            let double pulse = 0.65 + 0.35 * math.sin(self.time * 11.0);
+            let int pa = (pulse * 255.0) as int;
+            font.draw_text_centered(screen, 480, y0 + 226, 1, palette.argb(pa, 239, 227, 200), "NEXT STAGE INBOUND");
+        }
+    }
+
     private void function draw_damage_edges(borrow mut ptr canvas.Canvas screen) {
         if (self.vignette <= 0.0) { return; }
         let int a = (self.vignette * 150.0) as int;
@@ -2339,6 +2564,7 @@ public class Game {
         (*screen).fill_rect_alpha(0 as int32, 0 as int32, VIEW_W as int32, VIEW_H as int32, self.level_tint());
         self.draw_hud(screen, fps);
         self.draw_banner(screen);
+        self.draw_stage_clear(screen);
         self.draw_damage_edges(screen);
         if (self.flash > 0.0) {
             let int a = (self.flash * 150.0) as int;
