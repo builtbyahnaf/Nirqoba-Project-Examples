@@ -52,7 +52,9 @@ extern "C" __stdcall types.BOOL function PatBlt(
     types.DWORD rop
 );
 
-const int32 STRETCH_HALFTONE = 4;
+//  COLORONCOLOR is nearest-neighbour: pixels stay hard at any window size,
+//  which keeps the pixel art as crisp as the unscaled window.
+const int32 STRETCH_NEAREST = types.COLORONCOLOR;
 const uint32 ROP_SRCCOPY = 0x00CC0020;
 const uint32 ROP_BLACKNESS = 0x00000042;
 
@@ -590,7 +592,7 @@ public class Canvas {
                 types.DIB_RGB_COLORS
             );
         } else {
-            SetStretchBltMode(hdc, STRETCH_HALFTONE);
+            SetStretchBltMode(hdc, STRETCH_NEAREST);
             lines = StretchDIBits(
                 hdc,
                 dst_x as int32,
