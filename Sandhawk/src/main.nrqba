@@ -64,7 +64,7 @@ int function run_selftest() {
     // Score database round trip.
     var db.ScoreBook book = db.ScoreBook.open_at("build/selftest.db");
     book.wipe();
-    let int rank = book.add_run(4321, 3, 9, 120, 44, 2, 88, 7, 1, 12);
+    let int rank = book.add_run(4321, 3, 9, 120, 44, 2, 88, 7, 12);
     if (book.count() != 1) {
         print("db: expected one run");
         failures = failures + 1;
@@ -106,7 +106,7 @@ int function run_selftest() {
         print("shop: bought an upgrade without enough coins");
         failures = failures + 1;
     }
-    reopened.add_run(1000, 2, 2, 20, 10, 0, 30, 2, 1, 100);
+    reopened.add_run(1000, 2, 2, 20, 10, 0, 30, 2, 100);
     if (reopened.coin_balance() != 112) {
         print("shop: balance did not include the second run");
         failures = failures + 1;
@@ -142,10 +142,10 @@ int function run_selftest() {
     mouse_app.state = screens.SCREEN_TITLE;
     var screens.Input mouse_keys = screens.input_idle();
     mouse_keys.mouse_x = 200;
-    mouse_keys.mouse_y = 440;
+    mouse_keys.mouse_y = 420;
     mouse_app.update(0.016, mouse_keys, &test_scenery);
     let bool hover_ok = (mouse_app.menu_index == screens.MENU_HANGAR);
-    mouse_keys.mouse_y = 400;
+    mouse_keys.mouse_y = 370;
     mouse_keys.mouse_click = true;
     mouse_app.update(0.016, mouse_keys, &test_scenery);
     if (!hover_ok) {
@@ -185,7 +185,7 @@ int function run_selftest() {
     }
 
     //  Climbing and firing are separate axes: holding up must not silence the guns.
-    var game.Game climbing = game.Game.create(1, 11 as uint64);
+    var game.Game climbing = game.Game.create(11 as uint64);
     climbing.start_run();
     let double climb_start_y = climbing.py;
     var int climb_step = 0;
@@ -207,7 +207,7 @@ int function run_selftest() {
         print("levels: wave to level mapping is wrong");
         failures = failures + 1;
     }
-    var game.Game rich = game.Game.create(1, 13 as uint64);
+    var game.Game rich = game.Game.create(13 as uint64);
     rich.start_run();
     if (rich.level != 1 || rich.coins != 0) {
         print("levels: run did not start on level 1 with an empty purse");
@@ -230,7 +230,7 @@ int function run_selftest() {
     }
 
     //  Powerups: the P crate raises the gun level and adds wing shots.
-    var game.Game armed = game.Game.create(1, 15 as uint64);
+    var game.Game armed = game.Game.create(15 as uint64);
     armed.start_run();
     if (armed.power != 1) {
         print("powerups: run did not start with base guns");
@@ -262,7 +262,7 @@ int function run_selftest() {
     }
 
     //  Bought upgrades feed the next sortie.
-    var game.Game stock = game.Game.create(1, 21 as uint64);
+    var game.Game stock = game.Game.create(21 as uint64);
     stock.start_run();
     var int stock_i = 0;
     while (stock_i < 20) {
@@ -270,7 +270,7 @@ int function run_selftest() {
         stock_i = stock_i + 1;
     }
     let double stock_heat = stock.heat;
-    var game.Game tuned = game.Game.create(1, 21 as uint64);
+    var game.Game tuned = game.Game.create(21 as uint64);
     tuned.upgrade_hp = 2;
     tuned.upgrade_heat = 3;
     tuned.upgrade_power = 2;

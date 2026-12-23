@@ -154,7 +154,6 @@ double function clampd(double v, double lo, double hi) {
 public class Game {
     public int state;
     public bool run_over;
-    public int difficulty;
     public int score;
     public int display_score;
     public int wave;
@@ -250,7 +249,7 @@ public class Game {
     private canvas.Canvas shadow_sprite;
     private canvas.Canvas puff_sprite;
 
-    public static function create(int chosen_difficulty, uint64 seed) -> Game {
+    public static function create(uint64 seed) -> Game {
         var list.List<Bullet> bullets = list.list_new<Bullet>(16);
         var int i = 0;
         while (i < MAX_BULLETS) {
@@ -311,7 +310,6 @@ public class Game {
         return Game {
             state: STATE_FLYING,
             run_over: false,
-            difficulty: chosen_difficulty,
             score: 0,
             display_score: 0,
             wave: 0,
@@ -403,23 +401,6 @@ public class Game {
         };
     }
 
-    public function difficulty_label() -> string {
-        if (self.difficulty == 0) { return "CADET"; }
-        if (self.difficulty == 2) { return "VETERAN"; }
-        return "ACE";
-    }
-
-    private function score_scale() -> int {
-        if (self.difficulty == 2) { return 150; }
-        return 100;
-    }
-
-    private function damage_scale() -> double {
-        if (self.difficulty == 0) { return 0.72; }
-        if (self.difficulty == 2) { return 1.22; }
-        return 1.0;
-    }
-
     public function combo_mult() -> int {
         var int m = 1 + self.combo / 6;
         if (m > 8) { m = 8; }
@@ -458,17 +439,8 @@ public class Game {
         self.py = 280.0;
         self.pvx = 0.0;
         self.pvy = 0.0;
-        if (self.difficulty == 0) {
-            self.max_hp = 140.0;
-            self.max_bombs = 4;
-        } else if (self.difficulty == 2) {
-            self.max_hp = 90.0;
-            self.max_bombs = 2;
-        } else {
-            self.max_hp = 110.0;
-            self.max_bombs = 3;
-        }
-        self.max_hp = self.max_hp + (self.upgrade_hp as double) * 15.0;
+        self.max_hp = 110.0 + (self.upgrade_hp as double) * 15.0;
+        self.max_bombs = 3;
         self.hp = self.max_hp;
         self.heat = 0.0;
         self.overheated = false;
@@ -1219,7 +1191,7 @@ public class Game {
 
     private void function kill_enemy(int index, Enemy e) {
         let int mult = self.combo_mult();
-        let int awarded = e.score_value * mult * self.score_scale() / 100;
+        let int awarded = e.score_value * mult;
         self.score = self.score + awarded;
         self.kills = self.kills + 1;
         self.combo = self.combo + 1;
@@ -1429,8 +1401,7 @@ public class Game {
             sfx.play_shield();
             return;
         }
-        var double scaled = (amount as double) * self.damage_scale();
-        self.hp = self.hp - scaled;
+        self.hp = self.hp - (amount as double);
         self.damage_taken = self.damage_taken + amount;
         self.combo = 0;
         self.combo_timer = 0.0;
@@ -2207,8 +2178,7 @@ public class Game {
         // wave and target count
         font.draw_text(screen, 572, HUD_Y + 9, 1, palette.PAPER_DIM, "WAVE");
         font.draw_int(screen, 572, HUD_Y + 19, 3, palette.CREAM, self.wave);
-        font.draw_text(screen, 620, HUD_Y + 20, 1, palette.PAPER_DIM, self.difficulty_label());
-        font.draw_text(screen, 620, HUD_Y + 34, 1, palette.BRASS, self.level_name());
+        font.draw_text(screen, 620, HUD_Y + 20, 1, palette.BRASS, self.level_name());
         (*screen).fill_rect(700 as int32, (HUD_Y + 14) as int32, 56 as int32, 20 as int32, palette.PANEL_DARK);
         (*screen).fill_rect(700 as int32, (HUD_Y + 14) as int32, 56 as int32, 1 as int32, palette.BRASS_DARK);
         font.draw_text(screen, 706, HUD_Y + 21, 1, palette.PAPER_DIM, "LVL");

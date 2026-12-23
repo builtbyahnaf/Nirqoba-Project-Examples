@@ -18,14 +18,13 @@ struct Run {
     int bombs;
     int seconds;
     int combo;
-    int difficulty;
     int coins;
 }
 
 Run function parse_run(string line) {
     var Run r = Run {
         score: 0, wave: 0, kills: 0, shots: 0, hits: 0,
-        bombs: 0, seconds: 0, combo: 0, difficulty: 0, coins: 0
+        bombs: 0, seconds: 0, combo: 0, coins: 0
     };
     let int n = text.code_point_count(line);
     var int field = 0;
@@ -52,7 +51,7 @@ Run function parse_run(string line) {
             else if (field == 5) { r.bombs = v; }
             else if (field == 6) { r.seconds = v; }
             else if (field == 7) { r.combo = v; }
-            else if (field == 8) { r.difficulty = v; }
+            //  Field 8 is the retired class column. Old files still carry it.
             else if (field == 9) { r.coins = v; }
             field = field + 1;
             value = 0;
@@ -156,7 +155,7 @@ void function push_line(borrow mut ptr list.List<uint8> buf) {
 }
 
 // Persistent log of every sortie: score, wave, kills, rounds, hits, bombs,
-// seconds, best combo and difficulty, newest result sorted into place.
+// seconds, best combo and coins, newest result sorted into place.
 public class ScoreBook {
     private list.List<Run> runs;
     private string path;
@@ -226,7 +225,6 @@ public class ScoreBook {
     public function bombs_at(int i) -> int { return list.list_get<Run>(&self.runs, i).bombs; }
     public function seconds_at(int i) -> int { return list.list_get<Run>(&self.runs, i).seconds; }
     public function combo_at(int i) -> int { return list.list_get<Run>(&self.runs, i).combo; }
-    public function difficulty_at(int i) -> int { return list.list_get<Run>(&self.runs, i).difficulty; }
     public function coins_at(int i) -> int { return list.list_get<Run>(&self.runs, i).coins; }
 
     //  Every fourth wave is a dreadnought, so the level a run reached can be
@@ -409,7 +407,7 @@ public class ScoreBook {
 
     public function add_run(
         int score, int wave, int kills, int shots, int hits,
-        int bombs, int seconds, int combo, int difficulty, int coins
+        int bombs, int seconds, int combo, int coins
     ) -> int {
         let int rank = self.rank_for(score);
         list.list_push<Run>(&self.runs, Run {
@@ -421,7 +419,6 @@ public class ScoreBook {
             bombs: bombs,
             seconds: seconds,
             combo: combo,
-            difficulty: difficulty,
             coins: coins
         });
         sort_runs(&self.runs);
@@ -467,7 +464,8 @@ public class ScoreBook {
             push_sep(&buf);
             push_int(&buf, r.combo);
             push_sep(&buf);
-            push_int(&buf, r.difficulty);
+            //  Field 8 is a fixed placeholder now, so old files keep their coins.
+            push_int(&buf, 1);
             push_sep(&buf);
             push_int(&buf, r.coins);
             push_line(&buf);
