@@ -70,11 +70,14 @@ struct Upgrades {
     int hp;
     int heat;
     int power;
+    int salvage;
+    int bombs;
+    int luck;
 }
 
-//  Upgrade line format: U|hp|heat|power
+//  Upgrade line format: U|hp|heat|power|salvage|bombs|luck
 Upgrades function parse_upgrade_line(string line) {
-    var Upgrades u = Upgrades { hp: 0, heat: 0, power: 0 };
+    var Upgrades u = Upgrades { hp: 0, heat: 0, power: 0, salvage: 0, bombs: 0, luck: 0 };
     let int n = text.code_point_count(line);
     var int field = 0 - 1;
     var int value = 0;
@@ -96,6 +99,9 @@ Upgrades function parse_upgrade_line(string line) {
                 if (field == 0) { u.hp = value; }
                 else if (field == 1) { u.heat = value; }
                 else if (field == 2) { u.power = value; }
+                else if (field == 3) { u.salvage = value; }
+                else if (field == 4) { u.bombs = value; }
+                else if (field == 5) { u.luck = value; }
                 field = field + 1;
                 value = 0;
             }
@@ -162,6 +168,9 @@ public class ScoreBook {
     private int up_hp;
     private int up_heat;
     private int up_power;
+    private int up_salvage;
+    private int up_bombs;
+    private int up_luck;
 
     public static function open() -> ScoreBook {
         return ScoreBook.open_at(DB_PATH);
@@ -172,6 +181,9 @@ public class ScoreBook {
         var int up_hp = 0;
         var int up_heat = 0;
         var int up_power = 0;
+        var int up_salvage = 0;
+        var int up_bombs = 0;
+        var int up_luck = 0;
         if (file.exists(location)) {
             let string raw = file.read_text(location);
             var list.List<string_owned> lines = string.split(raw, "\n");
@@ -184,6 +196,9 @@ public class ScoreBook {
                     up_hp = up.hp;
                     up_heat = up.heat;
                     up_power = up.power;
+                    up_salvage = up.salvage;
+                    up_bombs = up.bombs;
+                    up_luck = up.luck;
                 } else if (text.code_point_count(line) > 4) {
                     list.list_push<Run>(&runs, parse_run(line));
                 }
@@ -196,6 +211,12 @@ public class ScoreBook {
         if (up_heat > 3) { up_heat = 3; }
         if (up_power < 0) { up_power = 0; }
         if (up_power > 2) { up_power = 2; }
+        if (up_salvage < 0) { up_salvage = 0; }
+        if (up_salvage > 3) { up_salvage = 3; }
+        if (up_bombs < 0) { up_bombs = 0; }
+        if (up_bombs > 2) { up_bombs = 2; }
+        if (up_luck < 0) { up_luck = 0; }
+        if (up_luck > 3) { up_luck = 3; }
         sort_runs(&runs);
         var list.List<Run> trimmed = list.list_new<Run>(16);
         var int k = 0;
@@ -205,7 +226,8 @@ public class ScoreBook {
         }
         return ScoreBook {
             runs: trimmed, path: location,
-            up_hp: up_hp, up_heat: up_heat, up_power: up_power
+            up_hp: up_hp, up_heat: up_heat, up_power: up_power,
+            up_salvage: up_salvage, up_bombs: up_bombs, up_luck: up_luck
         };
     }
 
@@ -248,13 +270,16 @@ public class ScoreBook {
     // ------------------------------------------------------- hangar upgrades
 
     public function upgrade_max(int kind) -> int {
-        if (kind == 2) { return 2; }
+        if (kind == 2 || kind == 4) { return 2; }
         return 3;
     }
 
     public function upgrade_level(int kind) -> int {
         if (kind == 1) { return self.up_heat; }
         if (kind == 2) { return self.up_power; }
+        if (kind == 3) { return self.up_salvage; }
+        if (kind == 4) { return self.up_bombs; }
+        if (kind == 5) { return self.up_luck; }
         return self.up_hp;
     }
 
@@ -264,6 +289,20 @@ public class ScoreBook {
         if (kind == 2) {
             if (level == 0) { return 40; }
             return 100;
+        }
+        if (kind == 3) {
+            if (level == 0) { return 30; }
+            if (level == 1) { return 70; }
+            return 130;
+        }
+        if (kind == 4) {
+            if (level == 0) { return 35; }
+            return 80;
+        }
+        if (kind == 5) {
+            if (level == 0) { return 30; }
+            if (level == 1) { return 65; }
+            return 125;
         }
         if (level == 0) { return 25; }
         if (level == 1) { return 60; }
@@ -277,7 +316,7 @@ public class ScoreBook {
     private function spent_coins() -> int {
         var int spent = 0;
         var int kind = 0;
-        while (kind < 3) {
+        while (kind < 6) {
             var int lv = 0;
             let int owned = self.upgrade_level(kind);
             while (lv < owned) {
@@ -303,6 +342,12 @@ public class ScoreBook {
             self.up_heat = level + 1;
         } else if (kind == 2) {
             self.up_power = level + 1;
+        } else if (kind == 3) {
+            self.up_salvage = level + 1;
+        } else if (kind == 4) {
+            self.up_bombs = level + 1;
+        } else if (kind == 5) {
+            self.up_luck = level + 1;
         } else {
             self.up_hp = level + 1;
         }
@@ -444,6 +489,12 @@ public class ScoreBook {
         push_int(&buf, self.up_heat);
         push_sep(&buf);
         push_int(&buf, self.up_power);
+        push_sep(&buf);
+        push_int(&buf, self.up_salvage);
+        push_sep(&buf);
+        push_int(&buf, self.up_bombs);
+        push_sep(&buf);
+        push_int(&buf, self.up_luck);
         push_line(&buf);
         var int i = 0;
         while (i < list.list_len<Run>(&self.runs)) {
@@ -484,6 +535,9 @@ public class ScoreBook {
         self.up_hp = 0;
         self.up_heat = 0;
         self.up_power = 0;
+        self.up_salvage = 0;
+        self.up_bombs = 0;
+        self.up_luck = 0;
         self.save();
     }
 }
