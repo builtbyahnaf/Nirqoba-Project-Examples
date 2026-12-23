@@ -123,12 +123,32 @@ int function run_selftest() {
         print("shop: second airframe level should cost 60");
         failures = failures + 1;
     }
+    if (reopened.upgrade_max(4) != 2 || reopened.upgrade_max(5) != 3) {
+        print("shop: new upgrade caps are wrong");
+        failures = failures + 1;
+    }
+    if (!reopened.buy_upgrade(3) || reopened.upgrade_cost(3) != 70 || reopened.coin_balance() != 57) {
+        print("shop: salvage upgrade price or balance is wrong");
+        failures = failures + 1;
+    }
+    if (reopened.buy_upgrade(3)) {
+        print("shop: bought salvage level 2 without enough coins");
+        failures = failures + 1;
+    }
+    if (!reopened.buy_upgrade(4) || reopened.coin_balance() != 22) {
+        print("shop: bomb bay upgrade price is wrong");
+        failures = failures + 1;
+    }
+    if (reopened.buy_upgrade(5)) {
+        print("shop: bought supply luck without enough coins");
+        failures = failures + 1;
+    }
     var db.ScoreBook shop_reopened = db.ScoreBook.open_at("build/selftest.db");
-    if (shop_reopened.upgrade_level(0) != 1) {
+    if (shop_reopened.upgrade_level(0) != 1 || shop_reopened.upgrade_level(3) != 1 || shop_reopened.upgrade_level(4) != 1 || shop_reopened.upgrade_level(5) != 0) {
         print("shop: upgrade level did not persist");
         failures = failures + 1;
     }
-    if (shop_reopened.coin_balance() != 87) {
+    if (shop_reopened.coin_balance() != 22 || shop_reopened.upgrade_cost(5) != 30) {
         print("shop: spent coins were not remembered");
         failures = failures + 1;
     }
@@ -181,6 +201,17 @@ int function run_selftest() {
     mouse_app.update(0.016, mouse_keys, &test_scenery);
     if (mouse_app.state != screens.SCREEN_TITLE) {
         print("mouse: hangar back plate did not return to the desk");
+        failures = failures + 1;
+    }
+
+    // Hovering the sixth upgrade row selects it without buying anything.
+    mouse_app.state = screens.SCREEN_HANGAR;
+    mouse_keys.mouse_click = false;
+    mouse_keys.mouse_x = 200;
+    mouse_keys.mouse_y = 420;
+    mouse_app.update(0.016, mouse_keys, &test_scenery);
+    if (mouse_app.hangar_index != 5) {
+        print("mouse: sixth hangar row hover failed");
         failures = failures + 1;
     }
 
@@ -274,6 +305,9 @@ int function run_selftest() {
     tuned.upgrade_hp = 2;
     tuned.upgrade_heat = 3;
     tuned.upgrade_power = 2;
+    tuned.upgrade_salvage = 2;
+    tuned.upgrade_bombs = 2;
+    tuned.upgrade_luck = 3;
     tuned.start_run();
     if (tuned.max_hp != 140.0) {
         print("shop: airframe upgrade did not add hull");
@@ -281,6 +315,26 @@ int function run_selftest() {
     }
     if (tuned.power != 3) {
         print("shop: power upgrade did not arm the wing guns");
+        failures = failures + 1;
+    }
+    if (tuned.max_bombs != 5 || tuned.bombs != 5) {
+        print("shop: bomb bay upgrade did not add bombs");
+        failures = failures + 1;
+    }
+
+    //  Salvage pays more for each coin: base 75 at level 2, plus the x1 chain.
+    var game.Game salvage = game.Game.create(17 as uint64);
+    salvage.upgrade_salvage = 2;
+    salvage.start_run();
+    let int salvage_before = salvage.score;
+    salvage.spawn_coin(salvage.px, salvage.py, 20.0);
+    var int sv_step = 0;
+    while (sv_step < 8) {
+        salvage.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+        sv_step = sv_step + 1;
+    }
+    if (salvage.score - salvage_before != 80) {
+        print("shop: salvage upgrade did not raise coin value");
         failures = failures + 1;
     }
     var int tuned_i = 0;
@@ -291,6 +345,85 @@ int function run_selftest() {
     if (tuned.heat >= stock_heat) {
         print("shop: gun heat upgrade did not cool the guns");
         failures = failures + 1;
+    }
+
+    //  Clean waves pay a bonus; waves where the hull was hit pay nothing.
+    var game.Game clean = game.Game.create(33 as uint64);
+    clean.start_run();
+    clean.wave = 2;
+    clean.level = 1;
+    clean.wave_remaining = 0;
+    clean.wave_clean = true;
+    let int clean_before = clean.score;
+    clean.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+    if (clean.score - clean_before != 250 || clean.wave != 3) {
+        print("stage: clean wave did not pay its bonus and advance");
+        failures = failures + 1;
+    }
+    var game.Game rough = game.Game.create(33 as uint64);
+    rough.start_run();
+    rough.wave = 2;
+    rough.level = 1;
+    rough.wave_remaining = 0;
+    rough.wave_clean = false;
+    let int rough_before = rough.score;
+    rough.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+    if (rough.score != rough_before) {
+        print("stage: clean wave bonus paid after a hit");
+        failures = failures + 1;
+    }
+
+    //  Arcade stage flow: a bomb finishes the boss, the tally card opens,
+    //  the tally is added to the score, then the next sector starts.
+    var game.Game stage = game.Game.create(31 as uint64);
+    stage.start_run();
+    stage.wave = 4;
+    stage.level = 1;
+    stage.boss_active = true;
+    stage.boss_pending = false;
+    stage.boss_wave = 4;
+    stage.boss_hp = 1.0;
+    stage.boss_max_hp = 100.0;
+    stage.boss_x = 300.0;
+    stage.boss_y = 280.0;
+    let int stage_before = stage.score;
+    stage.update(0.016, false, false, false, false, false, false, true, &test_scenery);
+    if (stage.boss_active) {
+        print("stage: bomb did not finish the weakened boss");
+        failures = failures + 1;
+    }
+    var int clear_step = 0;
+    while (clear_step < 260 && stage.state != game.STATE_CLEAR) {
+        stage.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+        clear_step = clear_step + 1;
+    }
+    if (stage.state != game.STATE_CLEAR) {
+        print("stage: boss defeat did not start the stage clear");
+        failures = failures + 1;
+    } else {
+        let int tally = stage.clear_base + stage.clear_time_bonus + stage.clear_no_hit + stage.clear_coin_bonus;
+        if (stage.clear_base != 1000 || stage.clear_no_hit != 750 || stage.clear_total != tally) {
+            print("stage: clear tally rows are wrong");
+            failures = failures + 1;
+        }
+        if (stage.score < stage_before + stage.clear_total) {
+            print("stage: clear tally was not added to the score");
+            failures = failures + 1;
+        }
+        let int tally_score = stage.score;
+        var int after_step = 0;
+        while (after_step < 300 && stage.state == game.STATE_CLEAR) {
+            stage.update(0.016, false, false, false, false, false, false, false, &test_scenery);
+            after_step = after_step + 1;
+        }
+        if (stage.state != game.STATE_FLYING || stage.wave != 5 || stage.level != 2) {
+            print("stage: clear did not roll into the next sector");
+            failures = failures + 1;
+        }
+        if (stage.score != tally_score) {
+            print("stage: tally score changed while the card was open");
+            failures = failures + 1;
+        }
     }
 
     // BMP writer.
